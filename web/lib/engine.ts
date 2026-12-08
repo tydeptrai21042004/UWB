@@ -16,7 +16,7 @@ export type Prediction={d:number,s:number,q:number};
 export class Model {
  meta:Weights;
  constructor(meta:Weights){
-  if(!meta||meta.format!==1||JSON.stringify(meta.anchor_ids)!=='[0,1,2]'||meta.tag_id!==4||meta.student_nu!==4||!['synthetic','measured-user-supplied'].includes(meta.provenance)||meta.validation_confidence_threshold_m!==.25)throw Error('Invalid model format or topology (expected t4 / 3 anchors / tag 4)');
+  if(!meta||meta.format!==1||JSON.stringify(meta.anchor_ids)!=='[0,1,2]'||meta.tag_id!==4||meta.student_nu!==4||!['synthetic','measured-user-supplied','measured-public-ewine'].includes(meta.provenance)||meta.validation_confidence_threshold_m!==.25)throw Error('Invalid model format or topology (expected t4 / 3 anchors / tag 4)');
   for(const p of [...TAG_LINKS,...ANCHOR_LINKS]){const m=meta.models?.[key(...p)];if(!m||!validXY(m.bias)||!finite(m.scale_m)||m.scale_m<=0||m.scale_m>=10||!finite(m.range_min_m)||!finite(m.range_max_m)||m.range_min_m<=0||m.range_max_m<m.range_min_m)throw Error('Invalid calibration '+key(...p));}this.meta=meta;
  }
  predict(i:number,j:number,x:number):Prediction {
