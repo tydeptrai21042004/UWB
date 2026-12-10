@@ -1,8 +1,8 @@
 import {IDS,validXY} from './engine.ts';
 export function hello(buf:Buffer){const m=/^HELLO,(0|1|2|4)(?:,(\d{1,10}),(\d{1,10}))?$/.exec(buf.toString('ascii'));if(!m)return null;const session=m[2]===undefined?null:Number(m[2]),seq=m[3]===undefined?null:Number(m[3]);if(session!==null&&(session<1||session>0xffffffff||(seq ?? 0)>0xffffffff))return null;return {id:Number(m[1]),session,seq};}
 export function rangeReport(buf:Buffer){let offset:number;if(buf.length===14&&buf.toString('ascii',0,4)==='RNG1')offset=10;else if(buf.length===216&&buf.toString('ascii',0,4)==='CIR1')offset=14;else return null;const seq=buf.readUInt32LE(4),tx=buf[8],rx=buf[9],d=buf.readFloatLE(offset);if(tx===rx||!IDS.includes(tx)||!IDS.includes(rx)||!Number.isFinite(d)||d<=.03||d>=100)return null;return {seq,tx,rx,d};}
-export function feedback(state:any,session:number,seq:number,now=Date.now()/1000){
- const valid=validXY(state.position)&&Number.isFinite(state.updated)&&now>=state.updated&&now-state.updated<=2&&!String(state.status).startsWith('ERROR');const code=valid?(String(state.status).includes('degraded')?2:1):String(state.status).startsWith('ERROR')?5:state.status==='starting'?0:4;
+export function feedback(state:any,session:number,seq:number,now=Date.now()/1000,maxAge=2){
+ const valid=validXY(state.position)&&Number.isFinite(state.updated)&&now>=state.updated&&now-state.updated<=maxAge&&!String(state.status).startsWith('ERROR');const code=valid?(String(state.status).includes('degraded')?2:1):String(state.status).startsWith('ERROR')?5:state.status==='starting'?0:4;
  const xy=valid?state.position:[0,0],links=valid?(state.links||[]).filter((l:any)=>l.valid&&l.kind==='tag'):[],qs=links.map((l:any)=>l.confidence).filter((v:number)=>Number.isFinite(v)&&v>=0&&v<=1),q=qs.length?qs.reduce((a:number,b:number)=>a+b,0)/qs.length:-1,u=valid&&Number.isFinite(state.uncertainty_m)&&state.uncertainty_m>=0&&state.uncertainty_m<=10000?state.uncertainty_m:-1;
  return `S,1,${session},${seq},2,${+(state.frame==='relative')},${code},${+(state.provenance==='synthetic')},${xy[0].toFixed(4)},${xy[1].toFixed(4)},${q.toFixed(4)},${links.length},${u.toFixed(4)}`;
 }

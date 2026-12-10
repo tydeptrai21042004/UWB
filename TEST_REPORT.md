@@ -18,3 +18,21 @@
 - All 35 included reference files match the supplied simulation archive byte-for-byte; all four ESP32 sketches match the uploaded UWB baseline.
 - Updated package version to 4.2.0 and ignored generated Python caches and results. No database or extra live runtime dependency.
 - The earlier mobile viewport tests remain applicable to the unchanged responsive implementation; real-data training, real hardware and Vercel deployment remain unverified.
+
+## v5.0 patch verification (2026-12-10)
+
+- Node 22.16.0: 38/38 tests passed (legacy tests, compact format equivalence and fixed-only rejection, authenticated HTTP endpoints, bounded history). Existing UDP/OLED simulation and host C++ tests passed.
+- Python: 14/14 tests passed, including synthetic fixture public-data export, local three-link calibration, compression and Python–TypeScript prediction parity. No actual public dataset training was completed: DNS lookup of raw.githubusercontent.com timed out.
+- `npm run build` and `node --check public/app.js` passed.
+- Chromium 390×844 inline/mock smoke: six tabs, synthetic demo, no horizontal overflow, demo calibration rejection, settings, mocked live calibration (20 unique rows exported), mocked recording (3 unique frames) passed. Actual URL navigation blocked by environment browser policy; this was not an actual Vercel deployment or physical hardware test.
+- Bundled diagnostic weights: 3,612 → 2,259 bytes (37.46% smaller). Dense-grid sampled maximum corrected range difference 0.0000062764 m, scale difference 0.000106294 m, confidence difference 0.000001505. These are numerical differences, not accuracy measurements.
+- Bundled synthetic demo: 649,047 → 113,978 bytes (82.44% smaller); redundant trajectories removed and reconstructed in browser. Demo values rounded to five decimal places.
+- No new npm dependencies or mandatory services. Firmware unchanged. No direct ESP32-to-Vercel transport, automatic remote activation, predictive gap bridging, asynchronous logging, or adaptive particle filter implemented; existing fail-closed tracking and synchronous bounded JSONL remain. Gateway/tunnel and physical ESP32 validation remain outstanding.
+
+## v5.1 cloud revision
+44/44 Node tests passed, including 6 new cloud tests for exact cycle joins, stateless replay, incomplete/stale frames, synthetic calibration-only mode, authentication, payload validation, feedback and clock skew. Static build and browser JavaScript syntax checks passed. Cloud tests used a mock store; actual Blob connection, production Vercel deployment, full ESP32 Arduino compilation and physical hardware tests are pending. See CLOUD_SETUP.md.
+
+## Fresh verification against UWB-main(3)
+- Compared all regular file bytes with UWB-main(2): identical. Applied consolidated v5.1 overlay to a clean extraction of UWB-main(3).
+- Fresh rerun: 44/44 Node.js tests (Node 22.16.0), 14/14 active Python tests (Python 3.13.5), static build and frontend JavaScript syntax check passed. No full Arduino compilation, live Vercel/Blob deployment or genuine dataset training performed in this rerun.
+- Overlay contains only added or changed files; no deletions or renames required.

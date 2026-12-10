@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, rmSync, statSync, existsSync} from 'node:fs';
+import {mkdtempSync, appendFileSync, readFileSync, rmSync, statSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {appendHistory} from '../lib/history.ts';
+import {appendHistory, readHistory} from '../lib/history.ts';
 
 test('temporary JSONL history rotates, retains recent frames and omits large arrays',()=>{
   const tmp=mkdtempSync(join(tmpdir(),'uwb-history-'));
@@ -18,4 +18,9 @@ test('temporary JSONL history rotates, retains recent frames and omits large arr
     assert.throws(()=>appendHistory(path,{huge:'x'.repeat(2000)},limit),/exceeds/);
     assert.ok(!existsSync(path+'.2'));
   }finally{rmSync(tmp,{recursive:true,force:true});}
+});
+
+test('history reader respects bounds, limits and torn final lines',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'uwb-read-')),path=join(dir,'history.jsonl');
+ try{for(let i=0;i<100;i++)appendHistory(path,{updated:i},1024);assert.deepEqual(readHistory(path,1024,2).map(x=>x.updated),[98,99]);assert.deepEqual(readHistory(path,1,2),[]);appendFileSync(path,'{"incomplete":');assert.equal(readHistory(path,1024,1)[0].updated,99);}finally{rmSync(dir,{recursive:true,force:true});}
 });

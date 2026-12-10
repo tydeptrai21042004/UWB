@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 from dataset import fetch_recording, parse_recording, load_public, RECORDINGS
+from export import compact, encoded
 from train_active import LINKS, fit_model, train_public, train_local, corrected, static_triplets
 import fusion
 
@@ -118,6 +119,26 @@ class TrainingTests(unittest.TestCase):
         self.assertLess(q[-1],q[1])
         self.assertLess(abs(d[1]-(5-.1-.15)),.02)
 
+    def test_fixed_only_compact_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'fixed.csv'
+            with p.open('w', newline='') as f:
+                w = csv.writer(f); w.writerow(['split','session','link','measured_m','true_m','condition'])
+                for split in ('train','val','test'):
+                    for j, link in enumerate(LINKS[3:]):
+                        for i in range(40):
+                            x=1+i/10; w.writerow([split,split,link,x+.08+j*.02,x,'LOS'])
+            m, r = train_local(p, fused=True, geometry='fixed')
+            out, report = compact(m)
+            self.assertEqual(out['supported_links'], list(LINKS[3:]))
+            self.assertEqual(report['bytes'],len(encoded(out)))
+            self.assertLessEqual(report['max_sampled_difference']['distance_m'],.0001)
+            self.assertIn('LOS',r['links']['0-4']['test_by_condition'])
+            for link,original in m['models'].items():
+                x=np.linspace(.04,99.9,1000)
+                new=out['link_overrides'].get(link,out['shared_model'])
+                self.assertLessEqual(np.max(abs(fusion.predict(x,original)[0]-fusion.predict(x,new)[0])),.0001)
+
     def test_cli_failure_does_not_overwrite_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'active.json'; p.write_text('existing')
@@ -136,7 +157,8 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             m = json.loads(p.read_text()); self.assertEqual(m['provenance'], 'measured-public-ewine')
             self.assertEqual(json.loads(report.read_text())['weight_bytes'], p.stat().st_size)
-            self.assertEqual(m['format'], 2)
+            self.assertEqual(m['format'], 3)
+            self.assertLess(p.stat().st_size, 1000)
             self.assertLess(p.stat().st_size, 10000)
             # Real runtime compatibility with the unchanged TypeScript engine.
             import shutil
@@ -145,7 +167,7 @@ class TrainingTests(unittest.TestCase):
                 code = f"import {{Model}} from {json.dumps(uri)};import {{readFileSync}} from 'node:fs';const m=new Model(JSON.parse(readFileSync({json.dumps(str(p))},'utf8'))); console.log(JSON.stringify(m.predict(0,4,3.2)));"
                 r = subprocess.run(['node','--experimental-strip-types','--input-type=module','-e',code],capture_output=True,text=True)
                 self.assertEqual(r.returncode,0,r.stderr)
-                pred=json.loads(r.stdout); expected=fusion.predict(np.array([3.2]),m['models']['0-4'])
+                pred=json.loads(r.stdout); expected=fusion.predict(np.array([3.2]),m['shared_model'])
                 for key, value in zip(('d','s','q'),expected):
                     self.assertAlmostEqual(pred[key], value[0], places=12)
 

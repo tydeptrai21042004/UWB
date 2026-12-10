@@ -21,10 +21,20 @@ export function mixtureLogLikelihood(e:number,s:number){
  const max=Math.max(good,broad);return max+Math.log(Math.exp(good-max)+Math.exp(broad-max));
 }
 export class Model {
- meta:Weights;
- constructor(meta:Weights){
+ meta:Weights; sourceFormat:number; supportedLinks:string[];
+ constructor(meta:Weights & {supported_links?:string[],shared_model?:FusionCalibration,link_overrides?:Record<string,FusionCalibration>}){
+  this.sourceFormat=meta?.format;
+  const all=[...TAG_LINKS,...ANCHOR_LINKS].map(p=>key(...p));
+  this.supportedLinks=all;
+  if(meta?.format===3){
+   const links=meta.supported_links, overrides=meta.link_overrides;
+   if(!Array.isArray(links)||!TAG_LINKS.every(p=>links.includes(key(...p)))||![3,6].includes(links.length)||new Set(links).size!==links.length||links.some(k=>!all.includes(k))||!meta.shared_model||!overrides||Array.isArray(overrides)||typeof overrides!=='object'||Object.keys(overrides).some(k=>!links.includes(k)))throw Error('Invalid compact topology');
+   this.supportedLinks=links;
+   meta={...meta,format:2,models:Object.fromEntries(links.map(k=>[k,Object.hasOwn(overrides,k)?overrides[k]:meta.shared_model!]))};
+  }
   if(!meta||![1,2].includes(meta.format)||JSON.stringify(meta.anchor_ids)!=='[0,1,2]'||meta.tag_id!==4||meta.student_nu!==4||!['synthetic','measured-user-supplied','measured-public-ewine'].includes(meta.provenance)||meta.validation_confidence_threshold_m!==.25)throw Error('Invalid model format or topology (expected t4 / 3 anchors / tag 4)');
   for(const p of [...TAG_LINKS,...ANCHOR_LINKS]){
+   if(!this.supportedLinks.includes(key(...p)))continue;
    const m=meta.models?.[key(...p)];
    if(!m||!finite(m.range_min_m)||!finite(m.range_max_m)||m.range_min_m<=0||m.range_max_m<m.range_min_m)throw Error('Invalid calibration '+key(...p));
    if(meta.format===1){if(!('bias' in m)||!validXY(m.bias)||!finite(m.scale_m)||m.scale_m<=0||m.scale_m>=10)throw Error('Invalid calibration');}
@@ -78,7 +88,7 @@ export function solve(a:XY[],r:Prediction[]):{position:XY,residual:number}{
 export class RNG {state:number;constructor(seed=42){this.state=seed>>>0||1;} next(){let x=this.state;x^=x<<13;x^=x>>>17;x^=x<<5;this.state=x>>>0;return (this.state+.5)/4294967296;} normal(){return Math.sqrt(-2*Math.log(this.next()))*Math.cos(2*Math.PI*this.next());}}
 export class Tracker {
  model:Model;ref:XY[];mode:Mode;rng:RNG;particles:number[][]=[];w:number[]=[];last:number|null=null;
- constructor(model:Model,ref:XY[],mode:Mode='fixed',seed=42){this.model=model;this.ref=ref;this.mode=mode;this.rng=new RNG(seed);geometry(ref,{},'fixed');if(!['fixed','two-fixed','relative'].includes(mode))throw Error('Invalid mode');}
+ constructor(model:Model,ref:XY[],mode:Mode='fixed',seed=42){if(mode!=='fixed'&&model.supportedLinks.length!==6)throw Error('Model supports fixed geometry only');this.model=model;this.ref=ref;this.mode=mode;this.rng=new RNG(seed);geometry(ref,{},'fixed');if(!['fixed','two-fixed','relative'].includes(mode))throw Error('Invalid mode');}
  reset(){this.particles=[];this.w=[];this.last=null;}
  update(raw:Raw,now:number){
   if(!finite(now)||(this.last!==null&&now<=this.last))throw Error('Nonmonotonic frame time');

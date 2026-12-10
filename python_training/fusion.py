@@ -35,7 +35,7 @@ def predict(x, model):
     return mean, s, q
 
 
-def fit(train, val):
+def _fit(train, val, f_scale, n_knots):
     for a in (train, val):
         if a.ndim != 2 or a.shape[1] != 2 or len(a) < 20 or not np.isfinite(a).all() or np.any(a <= .03) or np.any(a >= 100):
             raise ValueError('Need >=20 valid range/ground-truth measurements per split')
@@ -43,14 +43,14 @@ def fit(train, val):
     offset = np.array([np.median(x-y), 0.])
     affine = offset.copy()
     if np.ptp(x) >= .5:
-        result = least_squares(lambda b: _design(x) @ b - (x-y), [0.,0.], bounds=(-5.,5.), loss='soft_l1', f_scale=.07)
+        result = least_squares(lambda b: _design(x) @ b - (x-y), [0.,0.], bounds=(-5.,5.), loss='soft_l1', f_scale=f_scale)
         if result.success:
             affine = result.x
     biases = np.stack([offset, affine])
     train_means = np.maximum(.01, x[:,None] - _design(x) @ biases.T)
     # Distance-conditioned uncertainty, fitted only on train. Quantile knots with
     # a nearest-sample neighborhood avoid empty bins and sparse-distance instability.
-    knots = np.unique(np.quantile(x, np.linspace(0,1,5)))
+    knots = np.unique(np.quantile(x, np.linspace(0,1,n_knots)))
     scales = []
     for k in range(2):
         residual = train_means[:,k]-y
@@ -68,3 +68,23 @@ def fit(train, val):
     err = (means*w).sum(axis=1)-vy
     model['scale_multiplier'] = float(np.clip(np.median(abs(err)/local)/t.ppf(.75,4), .25, 20))
     return model, {'experts':['constant-offset','robust-affine'], 'validation_mae_m':mae.tolist(), 'prior':prior.tolist()}
+
+
+def fit(train, val):
+    """Select robust fit and uncertainty resolution on validation only."""
+    best = None
+    candidates = []
+    for f_scale in (.07, .15, .30):
+        for n_knots in (5, 3, 7):
+            model, report = _fit(train, val, f_scale, n_knots)
+            d, _, q = predict(val[:, 0], model)
+            error = abs(d-val[:, 1])
+            mae = float(error.mean())
+            brier = float(np.mean((q-(error <= .25))**2))
+            score = mae + .05*brier
+            candidates.append(dict(f_scale=f_scale, knots=n_knots, mae_m=mae, brier=brier, score=score))
+            if best is None or score < best[0]:
+                best = (score, model, report, f_scale, n_knots)
+    _, model, report, f_scale, n_knots = best
+    report.update(f_scale=f_scale, requested_knots=n_knots, validation_candidates=candidates)
+    return model, report

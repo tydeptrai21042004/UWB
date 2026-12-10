@@ -1,3 +1,5 @@
+> **v5.1 cloud mode (default firmware):** All four ESP32 boards connect independently to Vercel via HTTPS. See [cloud setup](../CLOUD_SETUP.md) for the private Blob store, credentials, surveyed geometry, deployment and flashing. The instructions below describe the retained legacy local UDP mode (`CLOUD_MODE 0`).
+
 # ESP32 firmware — four independent Arduino sketches
 
 | Board | Open in Arduino IDE | Node ID |

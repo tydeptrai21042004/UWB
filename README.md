@@ -1,4 +1,6 @@
-# UWB TagTrack v4.2 — three anchors, one tag, four Arduino sketches
+> **v5.1 cloud mode (default firmware):** All four ESP32 boards connect independently to Vercel via HTTPS. See [cloud setup](CLOUD_SETUP.md) for the private Blob store, credentials, surveyed geometry, deployment and flashing. The instructions below describe the retained legacy local UDP mode (`CLOUD_MODE 0`).
+
+# UWB TagTrack v5.0 — three anchors, one tag, four Arduino sketches
 
 This revision integrates the supplied **U-FusePF** simulation as an unchanged offline passive research pipeline and uses a separately labelled **active scalar-range adaptation** for the four ESP32 devices. The live firmware sends only scalar direct ranges (RNG1), not dynamic/background CIR and variance. Consequently, the passive CNN weights cannot be deployed faithfully with this firmware. All four ESP32s display server-computed coordinates.
 
@@ -53,7 +55,7 @@ npm run gateway -- --geometry geometry.json --allow-synthetic-live --origin http
 
 Open the Vercel site, enter `http://127.0.0.1:8000` as gateway URL, and click Connect live. Browser support for HTTPS-to-loopback/local-network access differs; grant local-network permission if requested. If blocked, use the local dashboard. On other LAN devices, the gateway must bind `0.0.0.0` and their browser must be allowed to access its LAN address. For remote internet users, a reachable HTTPS gateway or secure tunnel/VPN is necessary; this package intentionally does not create one or expose the radio to the internet. The optional viewer token and exact CORS origin should be used for nonlocal access. Do not expose the gateway without appropriate authentication and TLS.
 
-Vercel hosts the website only. A persistent Node gateway is essential for UDP ranging, stateful Particle Filtering and OLED feedback; Vercel's immutable deployment filesystem is not a shared writable database. Running the gateway on Vercel is not supported. JSON state is written locally to `web/runtime/state.json` via atomic rename. Accepted frames are automatically recorded in `web/runtime/history.jsonl` (one JSON object per line) with raw/corrected ranges, position, timestamp and diagnostics; particle clouds and repeated trajectory arrays are omitted from history. The current segment rotates to `history.jsonl.1` at 5 MiB; only two segments are retained (approximately 10 MiB total under the default configuration, excluding the latest-state file). Use `--history-max-bytes 1048576` for 1 MiB segments, `--history-file PATH` to override the default path, or `--no-history` to save only the latest state. History defaults to the same directory as the state file. Files persist across restarts until rotated or manually deleted; stop the gateway before deleting `runtime/`. The dashboard can download a JSON snapshot. No Redis, Firebase, MongoDB, SQLite or cloud API required. Vercel documentation: https://vercel.com/docs/builds/configure-a-build and https://vercel.com/docs/functions/runtimes.
+Vercel hosts the website only. A persistent Node gateway is essential for UDP ranging, stateful Particle Filtering and OLED feedback; Vercel's immutable deployment filesystem is not a shared writable database. Running the gateway on Vercel is not supported. JSON state is written locally to `web/runtime/state.json` via atomic rename. Accepted frames are automatically recorded in `web/runtime/history.jsonl` (one JSON object per line) with raw/corrected ranges, position, timestamp and diagnostics; particle clouds and repeated trajectory arrays are omitted from history. The current segment rotates to `history.jsonl.1` at 5 MiB; only two segments are retained (approximately 10 MiB total under the default configuration, excluding the latest-state file). Use `--history-max-bytes 1048576` for 1 MiB segments, `--history-file PATH` to override the default path, or `--no-history` to save only the latest state. History defaults to the same directory as the state file. Files persist across restarts until rotated or manually deleted; stop the gateway before deleting `runtime/`. The dashboard can download a JSON snapshot, record and replay sessions, load up to 2,000 recent gateway records, and export calibration CSV. No Redis, Firebase, MongoDB, SQLite or cloud API required. Vercel documentation: https://vercel.com/docs/builds/configure-a-build and https://vercel.com/docs/functions/runtimes.
 
 ## Offline training and JSON weights
 
@@ -65,7 +67,7 @@ python train_active.py
 
 The default command downloads three published eWINE DWM1000 localization CSV recordings (13,400 documented raw measurements), validates their format and row counts, fits two scalar-range experts, learns distance-dependent scales and validation reliability priors, evaluates a different indoor environment, and writes `../web/weights/active.json` and `results/training_report.json`. No synthetic fallback. The first run needs internet; use `python train_active.py --offline` after download. Cache and reports are not bundled or committed. The shared public-data prior is applied to all six link keys because the pairwise source does not identify your individual devices. Actual per-link calibration is supported with `python train_active.py --csv measured_ranges.csv` (see training README).
 
-The initial deployed format-2 weights are explicitly synthetic diagnostic weights generated from the previous synthetic calibration coefficients (seed 42); the static bundled demonstration is the labelled legacy simulation. Successful real-data training replaces the active weight file; restart the Node gateway afterward. The website labels public-data weights separately, and replay measurements remain labelled synthetic even after real weight export. Do not confuse range calibration on external hardware with validated tracking accuracy in your room. The public dataset is sequential pairwise ranging, not synchronized trajectories. The three-anchor static evaluation assembles measurements at the same fixed tag position and is not a temporal PF benchmark.
+The initial deployed format-3 weights are explicitly synthetic diagnostic weights generated from the previous synthetic calibration coefficients (seed 42); the static bundled demonstration is the labelled legacy simulation. Successful real-data training replaces the active weight file; restart the Node gateway afterward. The website labels public-data weights separately, and replay measurements remain labelled synthetic even after real weight export. Do not confuse range calibration on external hardware with validated tracking accuracy in your room. The public dataset is sequential pairwise ranging, not synchronized trajectories. The three-anchor static evaluation assembles measurements at the same fixed tag position and is not a temporal PF benchmark.
 
 ### Exact original U-FusePF research training
 
@@ -107,3 +109,29 @@ See `TEST_REPORT.md` for actual verification results. For the Python-to-TypeScri
 - Preserved automated tests for all geometry modes, malformed packets, missing links, duplicate/forged source packets, dropout/recovery, viewer authentication, CORS, timing wrap and OLED parser. Includes 13 active offline training tests covering download/cache, failure handling, validation split, per-link training and TypeScript export compatibility.
 - Real dataset download could not be completed in the test environment (DNS unavailable). No measured-data weights or results are claimed.
 - Hardware firmware compilation/flash, physical ranging, OLED testing and deployment to an actual Vercel account remain unverified. Physical accuracy cannot be concluded from synthetic software tests. The original UWB library version and exact board configuration are not supplied. Continuous mobile-anchor passive radar sensing is not implemented.
+
+
+## v5.0: optional remote viewing (no database)
+
+Local mode remains the recommended setup. Use Node 22.16+ and run `npm run gateway -- --geometry geometry.json` from `web/` after training measured weights. ESP32 boards use the gateway computer's LAN IP and UDP port 9000; HTTP and UDP are independent. Keep UDP on a trusted network: the existing protocol is not cryptographically authenticated. Never forward UDP 9000 to the public internet.
+
+For a temporary demonstration from another network, install `cloudflared` on the gateway computer, then run in two terminals (Bash/WSL; substitute your actual Vercel origin):
+
+```bash
+cd web
+export UWB_VIEW_TOKEN="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+printf '%s\n' "$UWB_VIEW_TOKEN" # copy privately into the dashboard
+npm run gateway -- --geometry geometry.json --origin https://YOUR-PROJECT.vercel.app
+```
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:8000
+```
+
+Open the deployed Vercel page, enter the generated HTTPS gateway URL and the viewer token, then click **Connect live**. The gateway machine and tunnel must stay running. Quick Tunnel URLs are temporary and intended for development only; for permanent operation use a properly authenticated stable HTTPS endpoint. See https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/ . Do not add the token to Git or Vercel static files. The HTTP tunnel only serves the dashboard API, not ESP32 UDP; ESP32 devices on different networks would need a private routed network/VPN that carries UDP to the gateway, or a redesigned HTTPS device transport. WAN latency can break the 60 ms ranging schedule even with routing. Vercel alone cannot replace the gateway. The devices must still be within UWB radio range of each other.
+
+## v5.0 dashboard and weights
+
+Six tabs: Live (zoom/pan, floor-plan overlay stretched to room bounds, rectangular geofence, visible trajectory length), History (bounded recording, import/export/playback), Calibration (known distances and unique hardware raw cycles, export CSV), Model (read-only inspection), Devices (heartbeat and OLED diagnostics), Settings (download geometry and save display preferences). Browser recordings are volatile; export before closing. History is bounded local JSONL. No write API, new npm packages, database, or persistent cloud storage. A read-only viewer token protects all tracking APIs when configured.
+
+Default training exports format 3, storing common link coefficients once and optional overrides. The exporter tests six-decimal rounding against uncompressed predictions over a dense range grid, increases precision when necessary, and preserves format-2 likelihood in the gateway. Use `--export-format 2` for legacy deployments or `--legacy` for format 1. Fixed-only hardware calibration: `python train_active.py --csv calibration.csv --geometry fixed` (three tag links only; incompatible with movable-anchor geometry). Keep at least 20 observations per link per split, and use genuinely separate sessions. The bundled compact weights are synthetic diagnostics, not real-device calibration. No particle-filter rewrite or new ESP firmware is needed for this revision.

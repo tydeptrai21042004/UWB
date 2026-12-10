@@ -16,6 +16,7 @@ from scipy.stats import t
 
 from dataset import load_public, sha256
 import fusion
+from export import compact
 
 ROOT = Path(__file__).resolve().parent
 LINKS = ('0-1', '0-2', '1-2', '0-4', '1-4', '2-4')
@@ -55,6 +56,7 @@ def evaluate(data: np.ndarray, model: dict) -> dict:
     return {'n': len(x), 'raw_mae_m': float(np.mean(abs(raw))), 'corrected_mae_m': float(np.mean(abs(err))),
             'raw_rmse_m': float(np.sqrt(np.mean(raw ** 2))), 'corrected_rmse_m': float(np.sqrt(np.mean(err ** 2))),
             'raw_p90_m': float(np.quantile(abs(raw), .9)), 'corrected_p90_m': float(np.quantile(abs(err), .9)),
+            'confidence_brier': float(np.mean((q - (abs(err) <= .25))**2)),
             'observed_within_25cm': float(np.mean(abs(err) <= .25)), 'mean_predicted_within_25cm': float(q.mean())}
 
 
@@ -159,8 +161,10 @@ def train_public(data: dict, manifest: dict, seed: int, *, fused=False) -> tuple
     return bundle(models, 'measured-public-ewine'), report
 
 
-def train_local(path: Path, *, fused=False) -> tuple[dict, dict]:
-    rows = {link: {split: [] for split in SPLITS} for link in LINKS}
+def train_local(path: Path, *, fused=False, geometry="all") -> tuple[dict, dict]:
+    required = LINKS if geometry == "all" else LINKS[3:]
+    rows = {link: {split: [] for split in SPLITS} for link in required}
+    conditions = {link: [] for link in required}
     sessions = {}
     with path.open(newline='', encoding='utf-8-sig') as stream:
         reader = csv.DictReader(stream)
@@ -176,14 +180,17 @@ def train_local(path: Path, *, fused=False) -> tuple[dict, dict]:
             x, y = float(r['measured_m']), float(r['true_m'])
             if not np.isfinite([x, y]).all() or not .03 < min(x, y) <= max(x, y) < 100:
                 raise ValueError('Invalid range in user CSV')
-            rows[link][split].append((x, y))
+            if link in rows:
+                rows[link][split].append((x, y))
+                if split == "test": conditions[link].append(r.get("condition", ""))
     models, metrics = {}, {}
-    for link in LINKS:
+    for link in required:
         tr, va, te = (np.asarray(rows[link][s], dtype=float) for s in SPLITS)
         if len(te) < 20:
             raise ValueError(f'{link}: at least 20 test measurements required')
         models[link], selection = (fusion.fit if fused else fit_model)(tr, va)
-        metrics[link] = {'selection': selection, 'test': evaluate(te, models[link])}
+        metrics[link] = {'selection': selection, 'test': evaluate(te, models[link]),
+                         'test_by_condition': {c: evaluate(te[np.array(conditions[link]) == c], models[link]) for c in ('LOS','NLOS') if c in conditions[link]}}
     return bundle(models, 'measured-user-supplied'), {'dataset': str(path), 'sha256': sha256(path), 'sessions': sessions, 'links': metrics}
 
 
@@ -193,16 +200,23 @@ def main() -> None:
     p.add_argument('--offline', action='store_true', help='Reuse previously downloaded CSV files; no network')
     p.add_argument('--csv', type=Path, help='Optional measured hardware calibration CSV')
     p.add_argument('--legacy', action='store_true', help='Use the previous single-calibrator format 1')
+    p.add_argument('--geometry', choices=['fixed','all'], default='all', help='Required links for hardware CSV')
+    p.add_argument('--export-format', type=int, choices=[2,3], default=3)
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--output', type=Path, default=ROOT.parent / 'web/weights/active.json')
     p.add_argument('--report', type=Path, default=ROOT / 'results/training_report.json')
     args = p.parse_args()
     try:
         if args.csv:
-            model, report = train_local(args.csv, fused=not args.legacy)
+            model, report = train_local(args.csv, fused=not args.legacy, geometry=args.geometry)
         else:
             data, manifest = load_public(args.cache, args.offline)
             model, report = train_public(data, manifest, args.seed, fused=not args.legacy)
+        if args.csv and args.geometry == "fixed" and (args.legacy or args.export_format == 2):
+            raise ValueError("Fixed-only CSV requires format 3")
+        if not args.legacy and args.export_format == 3:
+            model, compression = compact(model)
+            report["compression"] = compression
         report.update(provenance=model['provenance'], seed=args.seed,
                       weight_bytes=len((json.dumps(model, separators=(',', ':'), allow_nan=False) + '\n').encode()),
                       output=str(args.output))
