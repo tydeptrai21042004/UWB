@@ -1,22 +1,20 @@
-# Verification report — UWB TagTrack v4
+# UWB v4.1 verification
 
-## Executed tests
+- Active Python: 13/13 unit/integration tests pass, including fixture download/cache, validation, default format-2 export and Python/TypeScript d/s/q parity.
+- Original passive U-FusePF: 10/10 upstream tests pass. One-epoch CPU smoke run with case 1, seed 11, LOS, 128 input bins and 80 particles completed all six original comparison methods. This was a synthetic-data execution test, not a scientific performance claim. Full original experiments were not rerun.
+- Node.js 22.16: 34/34 automated tests pass, including format-2 fusion/likelihood and tracking, legacy compatibility, UDP/HTTP and host firmware parser checks. Static build validation passed. Synthetic benchmark executed with format-2 synthetic diagnostic weights; see benchmark_report.json. Results are not hardware evidence.
+- Chromium viewport tests at 320×568, 375×667, 390×844, 768×1024 and 1440×900: no horizontal document overflow, buttons >=44 px, demo rendering, mocked gateway connection and particle toggle work without JS errors. Browser network navigation was blocked by the environment, so HTML was loaded with set_content and fetch was mocked. Actual phone/network/Vercel verification remains outstanding.
+- No successful genuine eWINE download or real-data training was established in this delivery. No real passive dataset was supplied. No actual RF measurements, Arduino compilation or hardware test performed. Firmware is unchanged.
+- Initial format-2 weights are synthetic diagnostic weights generated with seed 42 from previous synthetic calibration parameters; live mode refuses them unless explicitly overridden. Train on real data before relying on live estimates.
 
-| Test | Result |
-|---|---|
-| `python -m unittest -v test_training` | 12/12 pass |
-| `npm test` in web | 30/30 pass (0 skipped) |
-| `npm run build` in web | PASS |
-| Python JSON export → TypeScript Model loading and prediction | PASS (temporary fixture) |
-| Default genuine dataset download attempt | BLOCKED — DNS resolution unavailable; 3 retries, exit 1, no model export |
+## Temporary JSON storage update (v4.2)
+- Node.js 22.16: 35/35 tests passed, including automatic replay history recording and bounded JSONL rotation. Static Vercel build validation passed.
+- The default history uses two 5 MiB segments; the latest state remains a separate atomic JSON snapshot. No database or new runtime dependency was added. Historical records omit duplicate trajectory and particle arrays. Existing oversized logs from earlier versions can exceed the new retention limit until replaced by rotation; archive or remove them before use if a strict immediate bound is needed.
+- Only the storage behavior and dashboard explanatory text changed. Previous Python, firmware and responsive layout code is unchanged; hardware, real-data training and Vercel deployment were not rerun or verified in this update.
 
-Training tests cover parsing the documented data layout, incomplete and invalid files, mocked HTTP download, cache reuse without network, retry/failure cleanup, recording split contract, affine fitting, validation-based identity selection, shared six-link weights, static 3-anchor evaluation, per-link calibration and session leakage, and preserving existing weights on failure. The full offline CLI is exercised using temporary test recordings matching the documented raw row counts; these are not actual public dataset measurements and are deleted after testing. The runtime test loads that temporary JSON export in Node and compares the predicted range with Python. No measured-data weight or performance claim is made.
-
-Existing web tests include UDP and OLED protocol emulation, all three geometry modes, invalid/missing packets, disconnection recovery, range inference, host C++ parser/math checks and viewer authentication. The existing synthetic weight fixture isolates these tests from future changes to deployed calibration weights. Static Vercel output is checked locally.
-
-## Limitations and unverified items
-
-- Real dataset download and training were not completed because outbound DNS resolution of raw.githubusercontent.com failed in this environment. The publisher documentation and CSV paths were checked, but actual contents and measured-data metrics remain unverified. Running the trainer on an internet-connected machine is required.
-- No physical ESP32/DW1000 compilation, flashing, radio testing, or physical OLED test was performed in this revision. All four firmware sketches were preserved byte-for-byte from v3.
-- No real Vercel deployment was performed. Vercel hosts static UI only; a local Node gateway maintains UDP and mutable JSON state. Remote viewers require a reachable gateway.
-- The included `web/weights/active.json` and bundled demonstration are synthetic from the previous version. Real training replaces the former automatically. Public eWINE data are not simultaneous dynamic three-anchor trajectories and cannot validate mobile-anchor temporal tracking or local board-specific bias.
+## Consolidated patch verification
+- Compared the latest uploaded UWB-main(1).zip against the original snapshot: all source file bytes match.
+- Fresh rerun: 13 active Python tests, 10 reference Python tests, 35 Node tests (58 total; all passed), static build and synthetic benchmark. The benchmark report was regenerated.
+- All 35 included reference files match the supplied simulation archive byte-for-byte; all four ESP32 sketches match the uploaded UWB baseline.
+- Updated package version to 4.2.0 and ignored generated Python caches and results. No database or extra live runtime dependency.
+- The earlier mobile viewport tests remain applicable to the unchanged responsive implementation; real-data training, real hardware and Vercel deployment remain unverified.

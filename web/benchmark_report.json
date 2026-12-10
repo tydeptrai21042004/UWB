@@ -1,5 +1,7 @@
 {
   "provenance": "synthetic",
+  "model_provenance": "synthetic",
+  "model_format": 2,
   "note": "Errors are conditional on accepted frames; compare coverage too. Runtime is local CPU-only; not RF/network latency.",
   "results": [
     {
@@ -14,16 +16,16 @@
           "rmse_cm": 13.027370705999623,
           "mae_cm": 11.285282716889368,
           "p90_cm": 20.695718490242236,
-          "mean_runtime_ms": 0.026378223333333704
+          "mean_runtime_ms": 0.03595764666666715
         },
         "trained_adaptive_pf": {
           "accepted": 300,
           "total": 300,
           "coverage": 1,
-          "rmse_cm": 8.395530543466688,
-          "mae_cm": 7.29402364080402,
-          "p90_cm": 12.357628470929523,
-          "mean_runtime_ms": 0.30162415333333426
+          "rmse_cm": 8.39738410890593,
+          "mae_cm": 7.303505312141797,
+          "p90_cm": 12.195887578943683,
+          "mean_runtime_ms": 0.5611044033333333
         }
       }
     },
@@ -39,16 +41,16 @@
           "rmse_cm": 37.8283583148391,
           "mae_cm": 24.628042723903697,
           "p90_cm": 62.38010960005552,
-          "mean_runtime_ms": 0.016458226666666177
+          "mean_runtime_ms": 0.021626239999998614
         },
         "trained_adaptive_pf": {
           "accepted": 300,
           "total": 300,
           "coverage": 1,
-          "rmse_cm": 21.566658141718484,
-          "mae_cm": 12.811275808937447,
-          "p90_cm": 26.971709918456614,
-          "mean_runtime_ms": 0.25862059333333415
+          "rmse_cm": 24.597248517733174,
+          "mae_cm": 13.931863781586495,
+          "p90_cm": 26.06022708629796,
+          "mean_runtime_ms": 0.4502814299999996
         }
       }
     },
@@ -64,16 +66,16 @@
           "rmse_cm": 32.22797104934321,
           "mae_cm": 22.876810977682954,
           "p90_cm": 47.366794499454244,
-          "mean_runtime_ms": 0.020764743333332756
+          "mean_runtime_ms": 0.05098311999999908
         },
         "trained_adaptive_pf": {
-          "accepted": 281,
+          "accepted": 280,
           "total": 300,
-          "coverage": 0.9366666666666666,
-          "rmse_cm": 16.162504876700464,
-          "mae_cm": 12.002440515494985,
-          "p90_cm": 21.968365428252753,
-          "mean_runtime_ms": 0.2129136966666664
+          "coverage": 0.9333333333333333,
+          "rmse_cm": 19.600043865539355,
+          "mae_cm": 12.679172621436967,
+          "p90_cm": 21.414267179410267,
+          "mean_runtime_ms": 0.39653393666666376
         }
       }
     },
@@ -89,16 +91,16 @@
           "rmse_cm": 35.91801150070766,
           "mae_cm": 26.118591553839654,
           "p90_cm": 65.54033753970376,
-          "mean_runtime_ms": 0.011659603333334113
+          "mean_runtime_ms": 0.01789219333333335
         },
         "trained_adaptive_pf": {
-          "accepted": 299,
+          "accepted": 298,
           "total": 300,
-          "coverage": 0.9966666666666667,
-          "rmse_cm": 21.485151619354152,
-          "mae_cm": 16.653090619201908,
-          "p90_cm": 33.75619151349777,
-          "mean_runtime_ms": 0.14318507333333533
+          "coverage": 0.9933333333333333,
+          "rmse_cm": 23.209926286284094,
+          "mae_cm": 16.51763413952496,
+          "p90_cm": 34.22291230447671,
+          "mean_runtime_ms": 0.24366589666666413
         }
       }
     }

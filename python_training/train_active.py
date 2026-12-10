@@ -15,6 +15,7 @@ from scipy.optimize import least_squares
 from scipy.stats import t
 
 from dataset import load_public, sha256
+import fusion
 
 ROOT = Path(__file__).resolve().parent
 LINKS = ('0-1', '0-2', '1-2', '0-4', '1-4', '2-4')
@@ -34,14 +35,23 @@ def design(x: np.ndarray) -> np.ndarray:
 
 
 def corrected(x: np.ndarray, model: dict) -> np.ndarray:
+    if 'expert_bias' in model:
+        return fusion.predict(x, model)[0]
     return np.maximum(.01, x - design(x) @ np.asarray(model['bias']))
+
+
+def uncertainty(x, model):
+    if 'expert_bias' in model:
+        _, scale, q = fusion.predict(x, model)
+        return scale, q
+    scale = model['scale_m'] * (1 + np.maximum.reduce([np.zeros(len(x)), model['range_min_m'] - x, x - model['range_max_m']]))
+    return scale, 2 * t.cdf(.25 / scale, NU) - 1
 
 
 def evaluate(data: np.ndarray, model: dict) -> dict:
     x, y = data.T
     raw, err = x - y, corrected(x, model) - y
-    scale = model['scale_m'] * (1 + np.maximum.reduce([np.zeros(len(x)), model['range_min_m'] - x, x - model['range_max_m']]))
-    q = 2 * t.cdf(.25 / scale, NU) - 1
+    scale, q = uncertainty(x, model)
     return {'n': len(x), 'raw_mae_m': float(np.mean(abs(raw))), 'corrected_mae_m': float(np.mean(abs(err))),
             'raw_rmse_m': float(np.sqrt(np.mean(raw ** 2))), 'corrected_rmse_m': float(np.sqrt(np.mean(err ** 2))),
             'raw_p90_m': float(np.quantile(abs(raw), .9)), 'corrected_p90_m': float(np.quantile(abs(err), .9)),
@@ -76,7 +86,8 @@ def fit_model(train: np.ndarray, val: np.ndarray) -> tuple[dict, dict]:
 
 
 def bundle(models: dict, provenance: str) -> dict:
-    return {'format': 1, 'method': 'three-anchor direct-range robust calibration', 'provenance': provenance,
+    fused = 'expert_bias' in next(iter(models.values()))
+    return {'format': 2 if fused else 1, 'method': 'U-FusePF active scalar-range adaptation' if fused else 'three-anchor direct-range robust calibration', 'provenance': provenance,
             'node_ids': [0, 1, 2, 4], 'anchor_ids': [0, 1, 2], 'tag_id': 4, 'student_nu': NU,
             'models': models, 'validation_confidence_threshold_m': .25}
 
@@ -109,7 +120,7 @@ def static_triplets(data: np.ndarray, model: dict, seed: int, count: int = 300) 
         accepted += 1
         result = {}
         for method, distances, scale in [('raw', x, np.ones(3)), ('calibrated', corrected(x, model),
-                model['scale_m'] * (1 + np.maximum.reduce([np.zeros(3), model['range_min_m'] - x, x - model['range_max_m']])) )]:
+                uncertainty(x, model)[0])]:
             # Same soft-L1 range fitting objective as the web solver, without temporal PF.
             fit = least_squares(lambda p: (np.linalg.norm(a - p, axis=1) - distances) / scale,
                                 a.mean(axis=0), loss='soft_l1', f_scale=2.)
@@ -131,8 +142,8 @@ def static_triplets(data: np.ndarray, model: dict, seed: int, count: int = 300) 
             'matched': {k: summary(v) for k, v in matched.items()}}
 
 
-def train_public(data: dict, manifest: dict, seed: int) -> tuple[dict, dict]:
-    model, selection = fit_model(data['train'][:, 4:6], data['val'][:, 4:6])
+def train_public(data: dict, manifest: dict, seed: int, *, fused=False) -> tuple[dict, dict]:
+    model, selection = (fusion.fit if fused else fit_model)(data['train'][:, 4:6], data['val'][:, 4:6])
     # A pairwise recording cannot identify individual ESP hardware bias. Share this measured
     # prior across all 3 tag links and 3 optional anchor links, without duplicating training rows.
     models = {link: dict(model) for link in LINKS}
@@ -148,7 +159,7 @@ def train_public(data: dict, manifest: dict, seed: int) -> tuple[dict, dict]:
     return bundle(models, 'measured-public-ewine'), report
 
 
-def train_local(path: Path) -> tuple[dict, dict]:
+def train_local(path: Path, *, fused=False) -> tuple[dict, dict]:
     rows = {link: {split: [] for split in SPLITS} for link in LINKS}
     sessions = {}
     with path.open(newline='', encoding='utf-8-sig') as stream:
@@ -171,7 +182,7 @@ def train_local(path: Path) -> tuple[dict, dict]:
         tr, va, te = (np.asarray(rows[link][s], dtype=float) for s in SPLITS)
         if len(te) < 20:
             raise ValueError(f'{link}: at least 20 test measurements required')
-        models[link], selection = fit_model(tr, va)
+        models[link], selection = (fusion.fit if fused else fit_model)(tr, va)
         metrics[link] = {'selection': selection, 'test': evaluate(te, models[link])}
     return bundle(models, 'measured-user-supplied'), {'dataset': str(path), 'sha256': sha256(path), 'sessions': sessions, 'links': metrics}
 
@@ -181,16 +192,17 @@ def main() -> None:
     p.add_argument('--cache', type=Path, default=ROOT / 'data')
     p.add_argument('--offline', action='store_true', help='Reuse previously downloaded CSV files; no network')
     p.add_argument('--csv', type=Path, help='Optional measured hardware calibration CSV')
+    p.add_argument('--legacy', action='store_true', help='Use the previous single-calibrator format 1')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--output', type=Path, default=ROOT.parent / 'web/weights/active.json')
     p.add_argument('--report', type=Path, default=ROOT / 'results/training_report.json')
     args = p.parse_args()
     try:
         if args.csv:
-            model, report = train_local(args.csv)
+            model, report = train_local(args.csv, fused=not args.legacy)
         else:
             data, manifest = load_public(args.cache, args.offline)
-            model, report = train_public(data, manifest, args.seed)
+            model, report = train_public(data, manifest, args.seed, fused=not args.legacy)
         report.update(provenance=model['provenance'], seed=args.seed,
                       weight_bytes=len((json.dumps(model, separators=(',', ':'), allow_nan=False) + '\n').encode()),
                       output=str(args.output))

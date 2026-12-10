@@ -12,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 from dataset import fetch_recording, parse_recording, load_public, RECORDINGS
 from train_active import LINKS, fit_model, train_public, train_local, corrected, static_triplets
+import fusion
 
 
 def fixture_csv(path, n=60, offset=.12):
@@ -107,6 +108,16 @@ class TrainingTests(unittest.TestCase):
             self.assertNotEqual(m['models']['0-1']['bias'], m['models']['2-4']['bias'])
             self.assertEqual(m['provenance'], 'measured-user-supplied')
 
+    def test_fusion_uncertainty_and_validation_prior(self):
+        x=np.linspace(1,8,200); y=x-.1-.03*x
+        model, report=fusion.fit(np.column_stack((x,y)),np.column_stack((x,y)))
+        d,s,q=fusion.predict(np.array([2.,5.,30.]),model)
+        self.assertAlmostEqual(sum(model['prior']),1.)
+        self.assertGreater(model['prior'][1],model['prior'][0])
+        self.assertTrue(np.all(s>0)); self.assertTrue(np.all((q>=0)&(q<=1)))
+        self.assertLess(q[-1],q[1])
+        self.assertLess(abs(d[1]-(5-.1-.15)),.02)
+
     def test_cli_failure_does_not_overwrite_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'active.json'; p.write_text('existing')
@@ -125,7 +136,8 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             m = json.loads(p.read_text()); self.assertEqual(m['provenance'], 'measured-public-ewine')
             self.assertEqual(json.loads(report.read_text())['weight_bytes'], p.stat().st_size)
-            self.assertLess(p.stat().st_size, 2048)
+            self.assertEqual(m['format'], 2)
+            self.assertLess(p.stat().st_size, 10000)
             # Real runtime compatibility with the unchanged TypeScript engine.
             import shutil
             if shutil.which('node'):
@@ -133,7 +145,9 @@ class TrainingTests(unittest.TestCase):
                 code = f"import {{Model}} from {json.dumps(uri)};import {{readFileSync}} from 'node:fs';const m=new Model(JSON.parse(readFileSync({json.dumps(str(p))},'utf8'))); console.log(JSON.stringify(m.predict(0,4,3.2)));"
                 r = subprocess.run(['node','--experimental-strip-types','--input-type=module','-e',code],capture_output=True,text=True)
                 self.assertEqual(r.returncode,0,r.stderr)
-                pred=json.loads(r.stdout); self.assertAlmostEqual(pred['d'], corrected(np.array([3.2]),m['models']['0-4'])[0],places=12)
+                pred=json.loads(r.stdout); expected=fusion.predict(np.array([3.2]),m['models']['0-4'])
+                for key, value in zip(('d','s','q'),expected):
+                    self.assertAlmostEqual(pred[key], value[0], places=12)
 
 
 if __name__ == '__main__':

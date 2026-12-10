@@ -1,12 +1,12 @@
-# UWB TagTrack v4 — three anchors, one tag, four Arduino sketches
+# UWB TagTrack v4.2 — three anchors, one tag, four Arduino sketches
 
-This revision is based on the supplied active-tracking project, with the original DOCX confidence-aware Student-t particle-filter concept adapted to active direct ranging. The deployed method is active direct ranging with learned per-link calibration and Student-t adaptive particle filtering. It does **not** claim to implement passive reflected-CIR human tracking using the carried tag. All four ESP32s display server-computed coordinates.
+This revision integrates the supplied **U-FusePF** simulation as an unchanged offline passive research pipeline and uses a separately labelled **active scalar-range adaptation** for the four ESP32 devices. The live firmware sends only scalar direct ranges (RNG1), not dynamic/background CIR and variance. Consequently, the passive CNN weights cannot be deployed faithfully with this firmware. All four ESP32s display server-computed coordinates.
 
 ## Three folders
 
 - `esp/`: exactly four independent `.ino` sketches, one for each board. No local header files, library copies or PlatformIO project.
 - `web/`: Node.js TypeScript gateway, JSON model weights, dependency-free dashboard, Vercel config, tests. No Python code or Redis. Node 22.16+ supports execution of the erasable TypeScript source with `--experimental-strip-types`.
-- `python_training/`: minimal offline active range training: automatic real-data acquisition, validation, calibration, evaluation and JSON export. Python is not required for live deployment.
+- `python_training/`: offline active range fusion training and original passive U-FusePF reproduction: automatic real-data acquisition for active training, validation, evaluation and JSON export. Python is not required for live deployment.
 
 ## Start immediately (no hardware)
 
@@ -53,7 +53,7 @@ npm run gateway -- --geometry geometry.json --allow-synthetic-live --origin http
 
 Open the Vercel site, enter `http://127.0.0.1:8000` as gateway URL, and click Connect live. Browser support for HTTPS-to-loopback/local-network access differs; grant local-network permission if requested. If blocked, use the local dashboard. On other LAN devices, the gateway must bind `0.0.0.0` and their browser must be allowed to access its LAN address. For remote internet users, a reachable HTTPS gateway or secure tunnel/VPN is necessary; this package intentionally does not create one or expose the radio to the internet. The optional viewer token and exact CORS origin should be used for nonlocal access. Do not expose the gateway without appropriate authentication and TLS.
 
-Vercel hosts the website only. A persistent Node gateway is essential for UDP ranging, stateful Particle Filtering and OLED feedback; Vercel's immutable deployment filesystem is not a shared writable database. Running the gateway on Vercel is not supported. JSON state is written locally to `web/runtime/state.json` via atomic rename. Optional `--history-file runtime/history.jsonl` records accepted frames (file can grow; manage retention). The dashboard can download a JSON snapshot. No Redis, Firebase, MongoDB, SQLite or cloud API required. Vercel documentation: https://vercel.com/docs/builds/configure-a-build and https://vercel.com/docs/functions/runtimes.
+Vercel hosts the website only. A persistent Node gateway is essential for UDP ranging, stateful Particle Filtering and OLED feedback; Vercel's immutable deployment filesystem is not a shared writable database. Running the gateway on Vercel is not supported. JSON state is written locally to `web/runtime/state.json` via atomic rename. Accepted frames are automatically recorded in `web/runtime/history.jsonl` (one JSON object per line) with raw/corrected ranges, position, timestamp and diagnostics; particle clouds and repeated trajectory arrays are omitted from history. The current segment rotates to `history.jsonl.1` at 5 MiB; only two segments are retained (approximately 10 MiB total under the default configuration, excluding the latest-state file). Use `--history-max-bytes 1048576` for 1 MiB segments, `--history-file PATH` to override the default path, or `--no-history` to save only the latest state. History defaults to the same directory as the state file. Files persist across restarts until rotated or manually deleted; stop the gateway before deleting `runtime/`. The dashboard can download a JSON snapshot. No Redis, Firebase, MongoDB, SQLite or cloud API required. Vercel documentation: https://vercel.com/docs/builds/configure-a-build and https://vercel.com/docs/functions/runtimes.
 
 ## Offline training and JSON weights
 
@@ -63,11 +63,24 @@ python -m pip install -r requirements.txt
 python train_active.py
 ```
 
-The default command downloads three published eWINE DWM1000 localization CSV recordings (13,400 documented raw measurements), validates their format and row counts, fits a robust range calibrator, selects the correction on a separate validation recording, evaluates a different indoor environment, and writes `../web/weights/active.json` and `results/training_report.json`. No synthetic fallback. The first run needs internet; use `python train_active.py --offline` after download. Cache and reports are not bundled or committed. The shared public-data prior is applied to all six link keys because the pairwise source does not identify your individual devices. Actual per-link calibration is supported with `python train_active.py --csv measured_ranges.csv` (see training README).
+The default command downloads three published eWINE DWM1000 localization CSV recordings (13,400 documented raw measurements), validates their format and row counts, fits two scalar-range experts, learns distance-dependent scales and validation reliability priors, evaluates a different indoor environment, and writes `../web/weights/active.json` and `results/training_report.json`. No synthetic fallback. The first run needs internet; use `python train_active.py --offline` after download. Cache and reports are not bundled or committed. The shared public-data prior is applied to all six link keys because the pairwise source does not identify your individual devices. Actual per-link calibration is supported with `python train_active.py --csv measured_ranges.csv` (see training README).
 
-The initial deployed weights and bundled dashboard demo are explicitly synthetic from the prior release. Successful real-data training replaces the active weight file; restart the Node gateway afterward. The website labels public-data weights separately, and replay measurements remain labelled synthetic even after real weight export. Do not confuse range calibration on external hardware with validated tracking accuracy in your room. The public dataset is sequential pairwise ranging, not synchronized trajectories. The three-anchor static evaluation assembles measurements at the same fixed tag position and is not a temporal PF benchmark.
+The initial deployed format-2 weights are explicitly synthetic diagnostic weights generated from the previous synthetic calibration coefficients (seed 42); the static bundled demonstration is the labelled legacy simulation. Successful real-data training replaces the active weight file; restart the Node gateway afterward. The website labels public-data weights separately, and replay measurements remain labelled synthetic even after real weight export. Do not confuse range calibration on external hardware with validated tracking accuracy in your room. The public dataset is sequential pairwise ranging, not synchronized trajectories. The three-anchor static evaluation assembles measurements at the same fixed tag position and is not a temporal PF benchmark.
 
-The previous passive-research scripts and synthetic data have been removed from this release to keep the training directory focused on the active system. Keep your original `simulate-python-main(2).zip` and DOCX separately if needed for academic comparison.
+### Exact original U-FusePF research training
+
+```sh
+cd python_training
+python -m pip install -r reference/requirements.txt
+python train_reference.py quick-run
+# or: python train_reference.py full
+```
+
+The supplied simulation source, configurations, data and converter are preserved in `reference/`. It trains both residual CNNs and the local reliability network, performs validation-prior fusion and adaptive mixture Student-t PF. Its bundled MAT file is synthetic; original real passive data must be supplied using the reference converter. The reference does not overwrite active JSON weights. See `python_training/README.md` for the mathematical distinction.
+
+### Mobile dashboard
+
+Responsive at 320px and above: stacked panels, two-column metrics, touch-sized controls, scrollable link table and device-pixel-ratio-aware canvas. On a phone connected to the same Wi-Fi, run the gateway with `--host 0.0.0.0` and open `http://<gateway-LAN-IP>:8000` on the phone (not `127.0.0.1`, which denotes the phone itself). A Vercel-hosted viewer needs a reachable HTTPS gateway and allowed CORS origin.
 
 ## Tests
 
@@ -91,6 +104,6 @@ See `TEST_REPORT.md` for actual verification results. For the Python-to-TypeScri
 
 - Four standalone sketches, 14-byte direct-range UDP report instead of 216 bytes, retained legacy report decoding, OLED feedback and Wi-Fi auto-reconnect.
 - Replaced Python web server with dependency-free Node/TypeScript. Robust range solver, learned range scale and confidence, Student-t particle filter, geometry checks, stale-data rejection, duplicate/incorrect sender rejection, JSON logging, dashboard particle toggle and uncertainty visualization.
-- Preserved automated tests for all geometry modes, malformed packets, missing links, duplicate/forged source packets, dropout/recovery, viewer authentication, CORS, timing wrap and OLED parser. Added 12 offline training tests covering download/cache, failure handling, validation split, per-link training and TypeScript export compatibility.
+- Preserved automated tests for all geometry modes, malformed packets, missing links, duplicate/forged source packets, dropout/recovery, viewer authentication, CORS, timing wrap and OLED parser. Includes 13 active offline training tests covering download/cache, failure handling, validation split, per-link training and TypeScript export compatibility.
 - Real dataset download could not be completed in the test environment (DNS unavailable). No measured-data weights or results are claimed.
 - Hardware firmware compilation/flash, physical ranging, OLED testing and deployment to an actual Vercel account remain unverified. Physical accuracy cannot be concluded from synthetic software tests. The original UWB library version and exact board configuration are not supplied. Continuous mobile-anchor passive radar sensing is not implemented.

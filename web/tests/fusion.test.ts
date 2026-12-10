@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Model,Tracker,TAG_LINKS,ANCHOR_LINKS,key,norm,mixtureLogLikelihood} from '../lib/engine.ts';
+import type {XY} from '../lib/engine.ts';
+const model={expert_bias:[[.1,0],[.1,.2]],knots_m:[1,8],expert_scale_m:[[.1,.2],[.05,.1]],prior:[.2,.8],range_min_m:1,range_max_m:8,scale_multiplier:1};
+const meta:any={format:2,anchor_ids:[0,1,2],tag_id:4,student_nu:4,provenance:'synthetic',validation_confidence_threshold_m:.25,models:Object.fromEntries([...TAG_LINKS,...ANCHOR_LINKS].map(p=>[key(...p),model]))};
+test('fusion gates and uncertainty',()=>{const m=new Model(meta),p=m.predict(0,4,4);const w=.8/(.05+(.1-.05)*3/7)/(.8/(.05+(.1-.05)*3/7)+.2/(.1+(.2-.1)*3/7));assert.ok(Math.abs(p.d-(3.9-.08*w))<1e-12);assert.ok(p.s>0&&p.q>0&&p.q<1);assert.ok(m.predict(0,4,25).q<p.q);});
+test('mixture density is finite, symmetric, and decreases with distance',()=>{assert.equal(mixtureLogLikelihood(1,.1),mixtureLogLikelihood(-1,.1));assert.ok(mixtureLogLikelihood(0,.1)>mixtureLogLikelihood(1,.1));assert.ok(Number.isFinite(mixtureLogLikelihood(50,.025)));});
+test('fused model schema validation',()=>{assert.throws(()=>new Model({...meta,models:{...meta.models,'0-4':{...model,prior:[0,1]}}}));});
+test('format 2 live tracking across three anchors',()=>{const a:XY[]=[[0,0],[6,0],[0,4]],tracker=new Tracker(new Model(meta),a);for(let i=0;i<30;i++){const p:XY=[2+i*.01,1.5];const raw=Object.fromEntries(TAG_LINKS.map(([t,j])=>[key(t,j),norm(p,a[j])+.15]));const s=tracker.update(raw,i*.18);assert.ok(norm(s.position,p)<.3);assert.ok(s.ess>=1&&s.ess<=200+1e-8);}});

@@ -31,15 +31,19 @@ K. Bregar and M. Mohorčič, “Improving Indoor Localization Using Convolutiona
 
 The first two are distinct fixed-tag recordings from the first environment; the test recording is from a second environment. These are publisher-documented row counts, not counts independently downloaded in the delivery environment. Training never randomly mixes repeated samples from a recording across splits. Downloaded file SHA-256 fingerprints, accepted/excluded sample counts, and LOS/NLOS counts are recorded. The source is the publisher's `master` branch, not an immutable release; preserve the cache and fingerprints for exact repeatability. Each recording is validated against its published row count, format and a range/coordinate unit consistency check. If GitHub is unavailable, download the exact files manually from the source repository and place them at `data/dataset1/tag_room0.csv`, `data/dataset1/tag_room1.csv`, and `data/dataset2/tag_room0.csv`, then run `--offline`.
 
-## Algorithm
+## Algorithm: two separate, explicit modes
 
-The original DOCX proposes passive CIR-based tracking. Your deployed hardware has a carried tag, so the appropriate adaptation is active direct-range calibration with the confidence-aware Student-t Particle Filter already implemented in TypeScript.
+**Active (default, deployable):** `python train_active.py` uses real eWINE direct ranges and exports format 2. Two scalar experts (constant offset and robust affine) are fitted on training observations. Both see the same range, not independent radio modalities. Training residuals yield distance-conditioned scale curves at quantile knots. On validation data, global priors are proportional to `1/(MAE^2 + 1e-4)` and local reliabilities to `1/scale`. Normalized products fuse expert distances, and the local scale is validation-calibrated. Total scale is `sqrt(local_scale^2 + (0.25*(d1-d2))^2)`, inflated outside training support. The live filter uses 95% Student-t(4) plus 5% broad Student-t(3), broad scale 7 ns × c = 2.098547206 m, and resamples at ESS < 60%. It retains active trilateration, 200 particles and the existing reset policy. Confidence is the mixture probability of error within 25 cm, not an NLOS classifier. `--legacy` explicitly selects the old format-1 calibration and single Student-t PF. The public prior is shared across six links; use local CSV for hardware-specific calibration. Static held-out configurations are not synchronized trajectories.
 
-- Ground-truth link distance is the Euclidean distance between the recorded tag and anchor positions. The deployed model uses only measured range, since the compact ESP packet does not include CIR or radio-quality features.
-- Candidate corrections (identity, constant offset, robust affine) are fitted on training measurements and selected using validation MAE. The residual Student-t scale is fitted on validation data. Test samples are never used for fitting or selection. A correction is not guaranteed to improve held-out accuracy.
-- A public pairwise calibration prior is shared across three tag links (0-4, 1-4, 2-4) and three optional anchor links (0-1, 0-2, 1-2). No claim is made that the source captured six simultaneous links or calibrated your specific boards.
-- The exported JSON remains format 1 and uses IDs [0,1,2,4], exactly three anchors, tag ID 4, Student-t degrees of freedom 4, per-link coefficients and uncertainty. The online tracker uses 200 particles. Confidence is a model-based probability for absolute error <=0.25 m, not a proven accuracy guarantee.
-- Evaluation reports raw and calibrated range MAE/RMSE/P90, LOS/NLOS results, observed vs predicted error coverage, and 300 static three-anchor configurations assembled from held-out measurements at the same stationary tag location. Raw/calibrated coverage and common-accepted errors are reported. The assembled configurations are not synchronized real trajectories, and this test does not evaluate temporal PF or moving-anchor performance. Repeated draws are not independent physical experiments.
+**Original (exact source, offline research):**
+
+```sh
+python -m pip install -r reference/requirements.txt
+python train_reference.py quick-run
+python train_reference.py full
+```
+
+The supplied `simulate-python-main(3).zip` algorithm is preserved in `reference/` with the original model, training, fusion and particle-filter source, configs, converter, tests and demo MAT. The two CNNs consume actual dynamic/background CIR and variance profiles; the six-channel network estimates local reliability and uncertainty. The passive expected path is `(|x-a_i|+|x-a_j|)/c`, unlike direct active tag-anchor range `|x-a_i|`. The bundled MAT is synthetic, as the original README states. For real passive experiments convert the original MATLAB recordings using `reference/scripts/convert_original_matlab_data.py` following `reference/docs/`. This runner never writes active.json. Exact live passive CNN inference requires different acquisition and telemetry, not just retraining the existing 14-byte RNG1 messages. PyTorch is required only for reference mode.
 
 ## Optional local calibration
 
@@ -63,4 +67,4 @@ This rejects session leakage and invalid ranges, fits each hardware link indepen
 python -m unittest -v test_training
 ```
 
-The tests generate small temporary fixtures to exercise the parser, HTTP download/cache logic, export, split policy, local calibration, and static three-anchor evaluation. No dummy training datasets are shipped. Node.js 22.16+ also enables the Python-to-TypeScript inference test. The delivery environment had no external DNS access; the genuine CSV download and measured-data training could not be completed here. The initial `web/weights/active.json` is an explicitly labelled synthetic demo model from the previous version, not a measured-data model.
+The tests generate small temporary fixtures to exercise the parser, HTTP download/cache logic, export, split policy, local calibration, and static three-anchor evaluation. No dummy training datasets are shipped. Node.js 22.16+ also enables the Python-to-TypeScript inference test. The delivery environment had no external DNS access; the genuine CSV download and measured-data training could not be completed here. The initial `web/weights/active.json` is an explicitly labelled synthetic format-2 diagnostic model, not a measured-data model.
