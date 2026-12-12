@@ -1,5 +1,5 @@
 """Active U-FusePF: same residual experts and uncertainty network as passive thesis.
-Train on labelled active hardware windows only. The experts regress signed range bias
+Train on labelled active measured windows. The experts regress signed range bias
 (m); the observation likelihood uses direct range, not bistatic ToF.
 """
 import argparse, base64, hashlib, json, random, sys
@@ -33,7 +33,7 @@ def features(window):
 def load(paths):
     rows={s:[] for s in ('train','val','test')}; sessions={}; seen=set(); skipped=0
     for path in paths:
-        for line in Path(path).read_text().splitlines():
+        for line in Path(path).open(encoding="utf-8"):
             if not line.strip():continue
             r=json.loads(line);s=r['split']; session=r['session']; i=r.get('anchor_id',r.get('anchor')); z=float(r.get('measured_m',r.get('range_m')));y=float(r.get('true_m',r.get('truth_m')))
             if s not in rows or not isinstance(session,str) or not session.strip() or i not in (0,1,2) or not (.03<z<100 and .03<y<100): raise ValueError('Invalid labelled row')
@@ -83,7 +83,7 @@ def tensors(n):
 
 def metrics(p,y):return {'mae_m':float(np.mean(abs(p-y))),'rmse_m':float(np.sqrt(np.mean((p-y)**2))),'p90_m':float(np.quantile(abs(p-y),.9))}
 
-def train(paths,out,epochs=50,batch=128,seed=11,device=None,smoke=False):
+def train(paths,out,epochs=50,batch=128,seed=11,device=None,smoke=False,source="user"):
     if epochs<1 or batch<2:raise ValueError('Positive epochs and batch >=2 required')
     torch.manual_seed(seed);np.random.seed(seed);random.seed(seed)
     device=device or ('cuda' if torch.cuda.is_available() else 'cpu');data,sessions=load(paths)
@@ -118,11 +118,11 @@ def train(paths,out,epochs=50,batch=128,seed=11,device=None,smoke=False):
         if score<best_loss:best_loss=score;fs=snapshot(fusion)
         print(f'fusion {ep+1}/{epochs} validation objective {score:.6f}',flush=True)
     fusion.load_state_dict(fs);fusion.eval();v=evaluate(nets,fusion,data['test'],device,prior,batch)
-    report={'sessions':sessions,'counts':{k:len(v) for k,v in data.items()},'seed':seed,'epochs':epochs,'test':{k:metrics(v[:,i],v[:,3]) for k,i in [('raw',2),('cir',0),('variance',1),('fusion',4)]},'input_sha256':{str(p):hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},'scope':'held-out range correction; not trajectory accuracy','smoke':smoke}
+    report={'sessions':sessions,'counts':{k:len(v) for k,v in data.items()},'seed':seed,'epochs':epochs,'test':{k:metrics(v[:,i],v[:,3]) for k,i in [('raw',2),('cir',0),('variance',1),('fusion',4)]},'input_sha256':{str(p):hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},'scope':'held-out range correction; not trajectory accuracy','source':source,'smoke':smoke}
     out=Path(out);out.mkdir(parents=True,exist_ok=True);prior=prior.cpu().tolist()
     torch.save({'networks':states+[fs],'prior':prior,'format':FORMAT},out/'checkpoint.pt')
-    model={'format':FORMAT,'mode':'active','provenance':'synthetic-smoke' if smoke else 'measured-user-labelled','window':8,'samples':128,'length':LENGTH,'prior':prior,'min_scale_fraction':MIN_SCALE,'scale_m':SCALE_M,'networks':[tensors(n) for n in [*nets,fusion]]}
+    model={'format':FORMAT,'mode':'active','provenance':'synthetic-smoke' if smoke else ('measured-public-bregar' if source=='bregar' else 'measured-user-labelled'),'window':8,'samples':128,'length':LENGTH,'prior':prior,'min_scale_fraction':MIN_SCALE,'scale_m':SCALE_M,'networks':[tensors(n) for n in [*nets,fusion]]}
     raw=json.dumps(model,separators=(',',':'),allow_nan=False).encode();(out/'model.json').write_bytes(raw);(out/'manifest.json').write_text(json.dumps({'format':FORMAT,'mode':'active','sha256':hashlib.sha256(raw).hexdigest(),'provenance':model['provenance']},indent=2));(out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return model
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data',nargs='+',required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--epochs',type=int,default=50);p.add_argument('--batch-size',type=int,default=128);p.add_argument('--seed',type=int,default=11);p.add_argument('--smoke',action='store_true',help='Mark output nondeployable');a=p.parse_args();train(a.data,a.output,a.epochs,a.batch_size,a.seed,smoke=a.smoke)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data',nargs='+',required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--epochs',type=int,default=50);p.add_argument('--batch-size',type=int,default=128);p.add_argument('--seed',type=int,default=11);p.add_argument('--smoke',action='store_true',help='Mark output nondeployable');p.add_argument('--source',choices=['user','bregar'],default='user');a=p.parse_args();train(a.data,a.output,a.epochs,a.batch_size,a.seed,smoke=a.smoke,source=a.source)

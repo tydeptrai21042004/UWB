@@ -7,7 +7,11 @@ from IPython.display import display, FileLink
 GITHUB = 'https://github.com/tydeptrai21042004/UWB.git'
 TRAIN_ACTIVE = True
 TRAIN_PASSIVE = True
-ACTIVE_DATA = '/content/active_measurements.jsonl'  # export from updated active.html
+ACTIVE_SOURCE = 'public'  # 'public' (automatic Zenodo) or 'local' (your own labelled JSONL)
+ACTIVE_DATA = '/content/active_measurements.jsonl'
+ACTIVE_DATA_URL = ''  # optional HTTPS link to your own JSONL when ACTIVE_SOURCE='local'
+ACTIVE_MAX_WINDOWS_PER_ANCHOR_SPLIT = 3000
+ACTIVE_CACHE = Path('/content/UWB_ACTIVE_DATA')
 ACTIVE_SEED = 11
 ACTIVE_BATCH_SIZE = 128
 EPOCHS = 50
@@ -28,16 +32,27 @@ run(sys.executable, '-m', 'pip', 'install', '-q', '-r', REF/'requirements.txt', 
 OUT.mkdir(parents=True, exist_ok=True)
 os.environ['MPLBACKEND'] = 'Agg'
 if TRAIN_ACTIVE:
-    data = Path(ACTIVE_DATA)
-    if not data.is_file():
-        print('Upload the real labeled active_measurements.jsonl exported by the active dashboard.')
-        uploaded = files.upload()
-        if not uploaded:
-            raise ValueError('Upload labelled JSONL files from the updated active dashboard')
-        data = OUT/'active_measurements.jsonl'
-        data.write_bytes(b'\n'.join(v.rstrip(b'\n') for v in uploaded.values())+b'\n')
+    if ACTIVE_SOURCE == 'public':
+        data = ACTIVE_CACHE/'active_public.jsonl'
+        run(sys.executable, '-u', REPO/'python_training/prepare_active_public.py', '--cache', ACTIVE_CACHE, '--output', data, '--max-windows', ACTIVE_MAX_WINDOWS_PER_ANCHOR_SPLIT)
+        shutil.copy2(data.with_suffix('.audit.json'), OUT/'active_dataset_audit.json')
+        source = 'bregar'
+    elif ACTIVE_SOURCE == 'local':
+        data = Path(ACTIVE_DATA)
+        if not data.is_file() and ACTIVE_DATA_URL:
+            import requests
+            if not ACTIVE_DATA_URL.startswith('https://'): raise ValueError('HTTPS data URL required')
+            data.parent.mkdir(parents=True, exist_ok=True)
+            with requests.get(ACTIVE_DATA_URL, stream=True, timeout=(30,120)) as r:
+                r.raise_for_status()
+                with data.with_suffix('.part').open('wb') as f:
+                    for b in r.iter_content(1024*1024): f.write(b)
+            data.with_suffix('.part').replace(data)
+        if not data.is_file(): raise FileNotFoundError('Set ACTIVE_DATA or ACTIVE_DATA_URL for local labelled sessions')
+        source = 'user'
+    else: raise ValueError('ACTIVE_SOURCE must be public or local')
     active = OUT/'active_results'
-    run(sys.executable, '-u', REPO/'python_training/train_active_cnn.py', '--data', data, '--output', active, '--epochs', EPOCHS, '--seed', ACTIVE_SEED, '--batch-size', ACTIVE_BATCH_SIZE)
+    run(sys.executable, '-u', REPO/'python_training/train_active_cnn.py', '--data', data, '--output', active, '--epochs', EPOCHS, '--seed', ACTIVE_SEED, '--batch-size', ACTIVE_BATCH_SIZE, '--source', source)
     target = OUT/'publish/web/weights/active_cnn'; target.mkdir(parents=True, exist_ok=True)
     for name in ['model.json','manifest.json']:
         shutil.copy2(active/name, target/name)
