@@ -1,17 +1,16 @@
 // Passive multistatic UWB: all four nodes stay fixed. No Internet or cloud.
 #define NODE_ID 1
-#include <Arduino.h>
-#include <SPI.h>
-#include <WiFi.h>
-#include <WebServer.h>
-#include <DW1000.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-#include <freertos/queue.h>
-#define WIFI_SSID "YOUR_WIFI"
-#define WIFI_PASSWORD "YOUR_PASSWORD"
-#define WEB_ORIGIN "https://YOUR-PROJECT.vercel.app"
-#define DEVICE_TOKEN "CHANGE_THIS_TO_A_LONG_RANDOM_TOKEN"
+#include "Arduino.h"
+#include "SPI.h"
+#include "WiFi.h"
+#include "WebServer.h"
+#include "src/DW1000/DW1000.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#define WIFI_SSID "P412"
+#define WIFI_PASSWORD "987654321"
+#define WEB_ORIGIN "https://uwb-phi.vercel.app"
 #define PIN_RST 25
 #define PIN_IRQ 34
 #define PIN_SS 27
@@ -44,7 +43,7 @@ static inline bool freshFeedback(const Feedback& f,uint32_t now,bool have) {
  return have && (uint32_t)(now-f.receivedMs)<2500;
 }
 
-#include <Wire.h>
+#include "Wire.h"
 #include <initializer_list>
 // ---------- OLED ----------
 #define OLED_W 128
@@ -155,13 +154,13 @@ static uint8_t centerBig(const char* s) {
 static QueueHandle_t displayQueue=nullptr;
 static void oledTask(void*) {
  if(!oledBegin()){Serial.println("OLED unavailable; ranging continues");vTaskDelete(nullptr);return;}
- Feedback f={}; bool have=false; char line[32];
+ Feedback f={}; bool have=false; bool blink=false; char line[32];
  for(;;){
   Feedback next; if(xQueueReceive(displayQueue,&next,0)==pdTRUE){f=next;have=true;}
   memset(fb,0,sizeof(fb));
-  snprintf(line,sizeof(line),"%s %d %s","NODE",NODE_ID,WiFi.status()==WL_CONNECTED?"WIFI":"OFFLINE");oledText(0,0,line);
+  snprintf(line,sizeof(line),"%s %d %s","NODE",NODE_ID,WiFi.status()==WL_CONNECTED?"WIFI":"OFFLINE");oledText(0,0,line);blink=!blink;if(blink)oledText(0,122,"*");
   if(WiFi.status()!=WL_CONNECTED){oledText(2,0,"CONNECTING WIFI");}
-  else if(!(freshFeedback(f,millis(),have))){oledText(2,0,have?"SERVER TIMEOUT":"WAIT SERVER");oledText(4,0,"NO LIVE POSITION");}
+  else if(!(freshFeedback(f,millis(),have))){oledText(2,0,have?"SERVER TIMEOUT":"WAIT SERVER");oledText(4,0,"NO LIVE POSITION");String ip=WiFi.localIP().toString();oledText(6,0,ip.c_str());}
   else {
    snprintf(line,sizeof(line),"%s %s",f.mode==1?"PASSIVE":"ACTIVE",f.frame?"RELATIVE":"ROOM");oledText(1,0,line);
    if(f.synthetic)oledText(2,0,"SYNTHETIC WEIGHTS");else if(f.mode==2)oledText(2,0,"TRAINED RANGE MODEL");else oledText(2,0,"MODEL INFERENCE");
@@ -191,6 +190,7 @@ void rxISR(){gotRx=true;} void txISR(){gotTx=true;} void errISR(){gotErr=true;}
 struct __attribute__((packed)) Frame {uint16_t magic; uint8_t src,dst; uint32_t seq;};
 struct __attribute__((packed)) Report {char magic[4]; uint32_t seq; uint8_t tx,rx; uint16_t count; float magnitude[128];};
 static_assert(sizeof(Report)==524,"CIR1 layout");
+bool readCIR(Report& r);
 static uint32_t txAt=0; static Feedback lastFeedback={}; static bool haveFeedback=false;
 static Report latest; static bool haveCIR=false; static uint32_t cirAt=0;
 static bool known(unsigned id){return id==0||id==1||id==2||id==4;}
@@ -205,20 +205,34 @@ bool readCIR(Report& r){
  float amp[129];for(unsigned k=0;k<129;k++){unsigned o=1+4*k;int16_t re=(int16_t)(buf[o]|((uint16_t)buf[o+1]<<8));int16_t im=(int16_t)(buf[o+2]|((uint16_t)buf[o+3]<<8));amp[k]=hypotf((float)re,(float)im);}
  float peak=0;for(unsigned k=0;k<128;k++){r.magnitude[k]=(1-frac)*amp[k]+frac*amp[k+1];peak=fmaxf(peak,r.magnitude[k]);}return peak>0;
 }
-void cors(){http.sendHeader("Access-Control-Allow-Origin",http.header("Origin"));http.sendHeader("Vary","Origin");http.sendHeader("Access-Control-Allow-Methods","GET, POST, OPTIONS");http.sendHeader("Access-Control-Allow-Headers","Authorization, Content-Type");http.sendHeader("Access-Control-Allow-Private-Network","true");http.sendHeader("Access-Control-Max-Age","600");http.sendHeader("Cache-Control","no-store");}
-bool authorized(){String origin=http.header("Origin");if(origin!=WEB_ORIGIN && origin!="http://localhost:8000"){http.send(403,"text/plain","Origin rejected");return false;}cors();if(http.method()==HTTP_OPTIONS){http.send(204);return false;}if(String(DEVICE_TOKEN).startsWith("CHANGE_THIS")||http.header("Authorization")!=String("Bearer ")+DEVICE_TOKEN){http.send(401,"text/plain","Device token required");return false;}return true;}
-void configureHTTP(){const char* headers[]={"Origin","Authorization","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
+// Browser-origin restrictions are not authentication. Trusted LAN only.
+void cors(){http.sendHeader("Access-Control-Allow-Origin",http.header("Origin"));http.sendHeader("Vary","Origin");http.sendHeader("Access-Control-Allow-Methods","GET, POST, OPTIONS");http.sendHeader("Access-Control-Allow-Headers","Content-Type, X-UWB-Request");http.sendHeader("Access-Control-Allow-Private-Network","true");http.sendHeader("Access-Control-Max-Age","600");http.sendHeader("Cache-Control","no-store");}
+bool authorized(){
+ String origin=http.header("Origin");
+ // Direct navigation to /health is read-only and useful for finding a board.
+ if(origin.length()==0 && http.method()==HTTP_GET && http.uri()=="/health"){http.sendHeader("Cache-Control","no-store");return true;}
+ if(origin!=WEB_ORIGIN && origin!="http://localhost:8000" && origin!="http://127.0.0.1:8000"){http.send(403,"text/plain","Origin rejected");return false;}
+ cors();
+ if(http.method()==HTTP_OPTIONS){http.send(204);return false;}
+ // Non-secret header forces CORS preflight for writes; no device token needed.
+ if(http.method()==HTTP_POST && http.header("X-UWB-Request")!="1"){http.send(403,"text/plain","Missing UWB request header");return false;}
+ return true;
+}
+void configureHTTP(){const char* headers[]={"Origin","X-UWB-Request","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
  http.on("/health",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"id\":")+NODE_ID+"}");});
  http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){http.send(400,"text/plain","Invalid pulse");return;}sendFrame(seq,dst);http.send(200,"application/json","{\"ok\":true}");});
  http.on("/cir",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}if(!haveCIR||millis()-cirAt>1500||http.arg("seq")!=String(latest.seq)||http.arg("tx")!=String(latest.tx)){http.send(404,"text/plain","No fresh matching CIR");return;}String out="{\"samples\":[";out.reserve(2200);for(int k=0;k<128;k++){if(k)out+=',';out+=String(latest.magnitude[k],5);}out+="]}";http.send(200,"application/json",out);});
  http.on("/feedback",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}Feedback f;String cmd=http.arg("cmd");if(!parseFeedback(cmd.c_str(),f)||!newerFeedback(f,lastFeedback,haveFeedback)){http.send(400);return;}f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);http.send(200,"application/json","{\"ok\":true}");});}
 void setup(){
- Serial.begin(115200);SPI.begin();DW1000.begin(PIN_IRQ,PIN_RST);DW1000.select(PIN_SS);DW1000.newConfiguration();DW1000.setDefaults();DW1000.setDeviceAddress(NODE_ID+1);DW1000.setNetworkId(10);DW1000.enableMode(DW1000.MODE_LONGDATA_FAST_ACCURACY);DW1000.setFrameFilter(false);DW1000.commitConfiguration();DW1000.setAntennaDelay(ANTENNA_DELAY);
+ Serial.begin(115200);SPI.begin();DW1000.begin(PIN_IRQ,PIN_RST,false);DW1000.select(PIN_SS);DW1000.newConfiguration();DW1000.setDefaults();DW1000.setDeviceAddress(NODE_ID+1);DW1000.setNetworkId(10);DW1000.enableMode(DW1000.MODE_LONGDATA_FAST_ACCURACY);DW1000.setChannel(DW1000.CHANNEL_5);DW1000.setReceiverAutoReenable(false);DW1000.interruptOnReceiveTimeout(true);DW1000.setFrameFilter(false);DW1000.commitConfiguration();DW1000.setAntennaDelay(ANTENNA_DELAY);
+ char chip[80];DW1000.getPrintableDeviceIdentifier(chip);Serial.print("DW1000: ");Serial.println(chip);
  DW1000.attachReceivedHandler(rxISR);DW1000.attachSentHandler(txISR);DW1000.attachReceiveFailedHandler(errISR);DW1000.attachReceiveTimeoutHandler(errISR);DW1000.attachErrorHandler(errISR);listen();
  WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.setSleep(false);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configureHTTP();
  displayQueue=xQueueCreate(1,sizeof(Feedback));if(displayQueue&&xTaskCreatePinnedToCore(oledTask,"oled",4096,nullptr,1,nullptr,0)!=pdPASS){vQueueDelete(displayQueue);displayQueue=nullptr;}
 }
 void loop(){
+ // Service the DW1000 IRQ in task context; all SPI stays on this task.
+ DW1000.pollInterrupt();
  if(gotTx){gotTx=false;transmitting=false;listen();}
  if(gotRx){gotRx=false;Frame f;Report r;bool valid=false;
   if(DW1000.getDataLength()==sizeof(f)){DW1000.getData((byte*)&f,sizeof(f));if(f.magic==0x5543&&f.dst==NODE_ID&&known(f.src)&&f.src!=NODE_ID){memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=readCIR(r);}}
@@ -226,6 +240,6 @@ void loop(){
  }
  if(gotErr){gotErr=false;if(!transmitting)listen();}
  if(transmitting&&millis()-txAt>50){transmitting=false;listen();}
- if(WiFi.status()==WL_CONNECTED){if(!httpStarted){http.begin();httpStarted=true;Serial.println(WiFi.localIP());}http.handleClient();}else if(httpStarted){http.stop();httpStarted=false;}
+ if(WiFi.status()==WL_CONNECTED){if(!httpStarted){http.begin();httpStarted=true;Serial.print("Node ");Serial.print(NODE_ID);Serial.print(" IP: ");Serial.println(WiFi.localIP());}http.handleClient();}else if(httpStarted){http.stop();httpStarted=false;}
  delay(1);
 }

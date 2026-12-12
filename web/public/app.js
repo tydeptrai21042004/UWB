@@ -14,7 +14,7 @@ const stats = rows => {
   const mean = Array.from({length:128}, (_,i) => rows.reduce((s,r) => s+r[i],0)/rows.length);
   return [mean, mean.map((m,i) => rows.reduce((s,r) => s+(r[i]-m)**2,0)/rows.length)];
 };
-const key = () => 'ufusepf-background-v62:'+JSON.stringify([geometry,config.ips]);
+const key = () => 'ufusepf-background-v63:'+JSON.stringify([geometry,config.ips]);
 const validPoint = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 const validSamples = a => Array.isArray(a) && a.length===128 && a.every(x=>Number.isFinite(x)&&x>=0&&x<=1e6) && a.some(x=>x>0);
 const put = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = value; };
@@ -124,7 +124,7 @@ function render(s) {
 }
 
 function controls(){
-  const active=Boolean(config);ids.forEach(id=>$('ip'+id).disabled=active||connecting);$('token').disabled=active||connecting;
+  const active=Boolean(config);ids.forEach(id=>$('ip'+id).disabled=active||connecting);
   $('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
   put('connect-button',connecting?'Connecting…':active?'Connected':'Connect nodes');put('session-label',connecting?'Connecting':active?'Session active':'Disconnected');
   $('session-dot').className='dot'+(connecting?' pending':active?' active':'');pill($('connect-state'),connecting?'Connecting':active?'Active':'Idle',active?'good':connecting?'warn':'');
@@ -134,7 +134,7 @@ function ip(value) {
   const a=parts.map(Number);if(a.some(n=>n>255)||!(a[0]===10||a[0]===192&&a[1]===168||a[0]===172&&a[1]>=16&&a[1]<=31))throw Error('Enter private IPv4 addresses only.');return 'http://'+a.join('.');
 }
 async function node(c,i,path,method='GET'){
-  const r=await fetch(c.ips[i]+path,{method,headers:{Authorization:'Bearer '+c.token},cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.any([c.controller.signal,AbortSignal.timeout(600)])});
+  const r=await fetch(c.ips[i]+path,{method,headers:method==='POST'?{'X-UWB-Request':'1'}:{},cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.any([c.controller.signal,AbortSignal.timeout(path==='/health'&&!c.checked?15000:1000)])});
   if(!r.ok)throw Error('Node '+ids[i]+' HTTP '+r.status);return r.json();
 }
 async function api(body,signal){
@@ -185,7 +185,7 @@ async function cycle(c){
     }else s.status='insufficient';
   }
   if(!current())return;if(!validPoint(s.position))markGap();s.history=history.slice();render(s);
-  put('connection',`${online.length} of 4 nodes reachable · JavaScript inference backend`);
+  put('connection',online.length?`${online.length} of 4 nodes reachable · JavaScript inference backend`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
   const pos=s.position||[0,0],status=s.status==='normal'?1:s.status==='degraded'?2:cal?3:4;
   const msg=['S',1,session,++feedback,1,0,status,modelInfo?.provenance==='synthetic'?1:0,...pos.map(v=>v.toFixed(4)),-1,s.links.length,s.uncertainty_m??-1].join(',');
   await Promise.all(ids.map((id,i)=>online.includes(id)&&current()?node(c,i,'/feedback?cmd='+encodeURIComponent(msg),'POST').catch(()=>{}):null));
@@ -199,14 +199,15 @@ async function run(c){
 }
 $('connect').addEventListener('submit',async e=>{
   e.preventDefault();if(config||connecting)return;
-  let ips,token;
-  try{ips=ids.map(id=>ip($('ip'+id).value));if(new Set(ips).size!==4)throw Error('Use four distinct node addresses.');token=$('token').value.trim();if(!token)throw Error('Enter the shared device token.');}
+  let ips;
+  try{ips=ids.map(id=>ip($('ip'+id).value));if(new Set(ips).size!==4)throw Error('Use four distinct node addresses.');}
   catch(e){put('connection',e.message);return;}
   connecting=true;const generation=++epoch;++modelRequest;controls();render({...base(),status:'connecting'});
   try{
     const m=await api();if(generation!==epoch)return;modelInfo=m;geometry=m.geometry;
     if(!geometry?.anchors||!geometry?.bounds_xy)throw Error('The inference API did not return room geometry.');
-    config={ips,token,controller:new AbortController(),online:[],checked:false};pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;
+    try{localStorage.setItem('uwb-node-ips-v1',JSON.stringify(ips.map(v=>v.slice(7))));}catch{}
+    config={ips,controller:new AbortController(),online:[],checked:false};pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;
     try{const stored=JSON.parse(localStorage.getItem(key())||'{}');if(Object.keys(stored).length===6&&pairs.every((_,i)=>Array.isArray(stored[i])&&stored[i].length===2&&stored[i].every(r=>Array.isArray(r)&&r.length===128&&r.every(v=>Number.isFinite(v)&&v>=0))))bg=stored;}catch{}
     connecting=false;controls();render({...base(),status:'acquiring'});put('connection','Checking devices. Grant local network access if prompted.');void run(config);
   }catch(e){if(generation!==epoch)return;connecting=false;controls();render({...base(),status:'error',runtime_error:e.message});put('connection',e.message);}
@@ -214,7 +215,6 @@ $('connect').addEventListener('submit',async e=>{
 $('disconnect').addEventListener('click',()=>{
   ++epoch;++modelRequest;connecting=false;if(config)config.controller.abort();config=null;if(cal)bg={};cal=null;pf=null;rings=pairs.map(()=>[]);markGap();controls();render({...base(),status:'idle'});put('connection','Disconnected. Live acquisition stopped. Reconnect to start a new session.');
 });
-$('show-token').addEventListener('click',()=>{const show=$('token').type==='password';$('token').type=show?'text':'password';$('show-token').textContent=show?'Hide':'Show';$('show-token').setAttribute('aria-pressed',String(show));});
 $('cal').addEventListener('click',()=>{
   if(!config||cal||!confirm('Confirm the room is empty. This will replace background calibration and clear the current trajectory.'))return;
   ++epoch;cal=pairs.map(()=>[]);try{localStorage.removeItem(key());}catch{}bg={};rings=pairs.map(()=>[]);pf=null;history=[];last=null;lastAt=null;render({...base(config.online,config.checked),status:'calibrating'});
@@ -225,4 +225,5 @@ $('refresh-model').addEventListener('click',()=>{if(!config&&!connecting)void re
 new ResizeObserver(()=>draw(state)).observe($('map'));
 // Suppress stale current positions while a slow API request is in flight.
 setInterval(()=>{if(config&&validPoint(state.position)&&lastAt!==null&&Date.now()-lastAt>5000){markGap();render({...base(config.online,config.checked),status:'stale',updatedAt:state.updatedAt});}},500);
+try{const saved=JSON.parse(localStorage.getItem('uwb-node-ips-v1')||'null');if(Array.isArray(saved)&&saved.length===4){const valid=saved.map(ip);if(new Set(valid).size===4)ids.forEach((id,i)=>$('ip'+id).value=valid[i].slice(7));}}catch{}
 controls();render({...base(),status:'idle'});void refreshModel();
