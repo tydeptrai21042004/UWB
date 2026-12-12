@@ -1,0 +1,3 @@
+# Deployment weights (original passive U-FusePF)
+
+Run `python python_training/publish_passive.py PATH_TO_CASE_SEED_CHECKPOINTS --provenance measured` from the repository root after **measured passive-data** training (or use `--provenance synthetic` for the bundled synthetic dataset). It validates and copies `paper_cir.pt`, `paper_var.pt`, `proposed_full.pt` and `manifest.json` here. Commit all four together, pull on the local gateway computer, and restart. No Python or web code needs editing. No checkpoints are included yet. The local gateway does not fetch GitHub or the Internet at runtime. Do not put scalar-range `active.json` or arbitrary `.pth` files here.

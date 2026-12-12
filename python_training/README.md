@@ -1,4 +1,18 @@
-# Offline training — UWB TagTrack
+# Offline training — passive U-FusePF (v6.0)
+
+Use the original CIR/variance reference CNN training. From repository root:
+
+```sh
+python -m pip install -r python_training/reference/requirements.txt
+python python_training/train_reference.py quick-run
+python python_training/publish_passive.py python_training/reference/results/quick/checkpoints/case1_seed11 --provenance synthetic
+```
+
+The publisher writes the three checkpoints and manifest into `web/weights/passive/`. Commit these files together, pull locally and restart the gateway. For real training data, configure the reference MAT dataset and use measured provenance only when justified. See the root README. The older scalar-range trainer below is archived for reproducibility and is not used by the new gateway.
+
+---
+
+# Legacy active scalar-range training
 
 ## Quick start
 

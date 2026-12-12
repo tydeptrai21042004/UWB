@@ -278,6 +278,8 @@ def train_one(
         torch.save(
             {
                 "name": trained.name,
+                "paper_indexing_mode": cfg.model.paper_indexing_mode,
+                "min_scale_fraction": cfg.model.min_scale_fraction,
                 "input_kind": trained.input_kind,
                 "delay_max_ns": trained.delay_max_ns,
                 "delay_start_ns": trained.delay_start_ns,
