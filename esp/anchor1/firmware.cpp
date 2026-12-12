@@ -1,6 +1,7 @@
 // Passive multistatic UWB: all four nodes stay fixed. No Internet or cloud.
 #define NODE_ID 1
 #include "Arduino.h"
+#include "dual_mode.h"
 #include "SPI.h"
 #include "WiFi.h"
 #include "WebServer.h"
@@ -274,11 +275,13 @@ bool authorized(){
  return true;
 }
 void configureHTTP(){const char* headers[]={"Origin","X-UWB-Request","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
- http.on("/health",HTTP_ANY,[]{if(!authorized())return;++dbg.httpHealth;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"id\":")+NODE_ID+"}");});
+ registerModeEndpoint(http,"passive");
+ http.on("/health",HTTP_ANY,[]{if(!authorized())return;++dbg.httpHealth;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"mode\":\"passive\",\"id\":")+NODE_ID+"}");});
  http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;++dbg.httpPulse;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){++dbg.pulseRejected;http.send(400,"text/plain","Invalid pulse");return;}sendFrame(seq,dst);http.send(200,"application/json","{\"ok\":true}");});
  http.on("/cir",HTTP_ANY,[]{if(!authorized())return;++dbg.httpCIR;if(http.method()!=HTTP_GET){http.send(405);return;}if(!haveCIR||millis()-cirAt>1500||http.arg("seq")!=String(latest.seq)||http.arg("tx")!=String(latest.tx)){++dbg.cirMiss;http.send(404,"text/plain","No fresh matching CIR");return;}String out="{\"samples\":[";out.reserve(2200);for(int k=0;k<128;k++){if(k)out+=',';out+=String(latest.magnitude[k],5);}out+="]}";http.send(200,"application/json",out);});
  http.on("/feedback",HTTP_ANY,[]{if(!authorized())return;++dbg.httpFeedback;if(http.method()!=HTTP_POST){http.send(405);return;}Feedback f;String cmd=http.arg("cmd");if(!parseFeedback(cmd.c_str(),f)||!newerFeedback(f,lastFeedback,haveFeedback)){++dbg.feedbackRejected;http.send(400);return;}f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);http.send(200,"application/json","{\"ok\":true}");});}
 void setup(){
+ if (readActiveMode()) { activeSetup(); return; }
  Serial.begin(115200);
  Serial.printf("\n[BOOT] UWB passive node=%d role=%s baud=115200\n",NODE_ID,NODE_ID==4?"TAG":"ANCHOR");
  Serial.printf("[BOOT] SPI default pins; DW1000 RST=%d IRQ=%d CS=%d OLED SDA=%d SCL=%d\n",PIN_RST,PIN_IRQ,PIN_SS,OLED_SDA,OLED_SCL);
@@ -294,6 +297,8 @@ void setup(){
  Serial.printf("[BOOT] Dashboard: %s\n",WEB_ORIGIN);
 }
 void loop(){
+ if (activeBoot) { activeLoop(); return; }
+ if (serviceModeRestart()) return;
  // Service the DW1000 IRQ in task context; all SPI stays on this task.
  DW1000.pollInterrupt();
  if(gotTx){gotTx=false;++dbg.txDone;transmitting=false;listen();}

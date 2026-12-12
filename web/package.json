@@ -1,1 +1,14 @@
-{"name":"uwb-ufusepf-vercel","version":"6.2.0","private":true,"type":"module","engines":{"node":"22.x"},"scripts":{"start":"node local.mjs","dev":"node local.mjs","test":"node --test tests/passive-js.test.mjs tests/calibration-ui.test.mjs"}}
+{
+  "name": "uwb-ufusepf-vercel",
+  "version": "6.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "start": "node local.mjs",
+    "dev": "node local.mjs",
+    "test": "node --test tests/passive-js.test.mjs tests/calibration-ui.test.mjs tests/active.test.mjs tests/dual-mode.test.mjs"
+  }
+}

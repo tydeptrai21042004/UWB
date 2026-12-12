@@ -48,6 +48,7 @@ public:
 	*/
 	// UWB project modification: optional task-context IRQ polling.
 	static void begin(uint8_t irq, uint8_t rst = 0xff, bool useInterrupt = true);
+	static bool activeCIR(float* out);
 	static void pollInterrupt() { if (digitalRead(_irq) == HIGH) handleInterrupt(); }
 	
 	/** 

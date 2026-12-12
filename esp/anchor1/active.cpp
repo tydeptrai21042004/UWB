@@ -1,0 +1,137 @@
+// Active implementation selected at boot by dual-mode controller.
+#include "Arduino.h"
+#include "dual_mode.h"
+#include "esp_system.h"
+#include "WiFi.h"
+#include "WebServer.h"
+#include "Wire.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <initializer_list>
+#include "src/DW1000/DW1000Ranging.h"
+#include <math.h>
+#define NODE_ID 1
+#define WIFI_SSID "P412"
+#define WIFI_PASSWORD "987654321"
+#define WEB_ORIGIN "https://uwb-phi.vercel.app"
+#define PIN_RST 25
+#define PIN_IRQ 34
+#define PIN_SS 27
+#define ANTENNA_DELAY 16384
+#define OLED_SDA 21
+#define OLED_SCL 22
+// ---------- OLED ----------
+#define OLED_W 128
+#define OLED_PAGES 8
+static uint8_t oledAddr = 0;
+static uint8_t fb[OLED_W * OLED_PAGES];
+
+struct Glyph { char ch; uint8_t col[5]; };
+static const Glyph FONT[] = {
+ {' ',{0,0,0,0,0}}, {'A',{0x7E,0x11,0x11,0x11,0x7E}},
+ {'B',{0x7F,0x49,0x49,0x49,0x36}}, {'C',{0x3E,0x41,0x41,0x41,0x22}},
+ {'D',{0x7F,0x41,0x41,0x22,0x1C}}, {'E',{0x7F,0x49,0x49,0x49,0x41}},
+ {'F',{0x7F,0x09,0x09,0x09,0x01}}, {'G',{0x3E,0x41,0x49,0x49,0x7A}},
+ {'H',{0x7F,0x08,0x08,0x08,0x7F}}, {'I',{0x00,0x41,0x7F,0x41,0x00}},
+ {'J',{0x20,0x40,0x41,0x3F,0x01}}, {'K',{0x7F,0x08,0x14,0x22,0x41}},
+ {'L',{0x7F,0x40,0x40,0x40,0x40}}, {'M',{0x7F,0x02,0x0C,0x02,0x7F}},
+ {'N',{0x7F,0x04,0x08,0x10,0x7F}}, {'O',{0x3E,0x41,0x41,0x41,0x3E}},
+ {'P',{0x7F,0x09,0x09,0x09,0x06}}, {'Q',{0x3E,0x41,0x51,0x21,0x5E}},
+ {'R',{0x7F,0x09,0x19,0x29,0x46}}, {'S',{0x46,0x49,0x49,0x49,0x31}},
+ {'T',{0x01,0x01,0x7F,0x01,0x01}}, {'U',{0x3F,0x40,0x40,0x40,0x3F}},
+ {'V',{0x1F,0x20,0x40,0x20,0x1F}}, {'W',{0x3F,0x40,0x38,0x40,0x3F}},
+ {'X',{0x63,0x14,0x08,0x14,0x63}}, {'Y',{0x03,0x04,0x78,0x04,0x03}},
+ {'Z',{0x61,0x51,0x49,0x45,0x43}},
+ {'0',{0x3E,0x45,0x49,0x51,0x3E}}, {'1',{0x00,0x21,0x7F,0x40,0x00}},
+ {'2',{0x62,0x51,0x49,0x49,0x46}}, {'3',{0x22,0x41,0x49,0x49,0x36}},
+ {'4',{0x18,0x14,0x12,0x7F,0x10}}, {'5',{0x2F,0x49,0x49,0x49,0x31}},
+ {'6',{0x3E,0x49,0x49,0x49,0x32}}, {'7',{0x01,0x71,0x09,0x05,0x03}},
+ {'8',{0x36,0x49,0x49,0x49,0x36}}, {'9',{0x26,0x49,0x49,0x49,0x3E}},
+ {'%',{0x63,0x13,0x08,0x64,0x63}}, {'/',{0x40,0x30,0x08,0x06,0x01}}, {':',{0x00,0x36,0x36,0x00,0x00}}, {'-',{0x08,0x08,0x08,0x08,0x08}},
+ {'.',{0x00,0x60,0x60,0x00,0x00}}, {'*',{0x14,0x08,0x3E,0x08,0x14}},
+};
+
+static bool oledCmd(uint8_t c) {
+  if (!oledAddr) return false;
+  Wire.beginTransmission(oledAddr);
+  Wire.write((uint8_t)0x00);
+  Wire.write(c);
+  return Wire.endTransmission() == 0;
+}
+
+static bool oledBegin() {
+  Wire.begin(OLED_SDA, OLED_SCL, 400000);
+  Wire.setTimeOut(8);
+  for (uint8_t a : {0x3C, 0x3D}) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) { oledAddr = a; break; }
+  }
+  if (!oledAddr) return false;
+  static const uint8_t INIT[] = {
+    0xAE,0xD5,0x80,0xA8,0x3F,0xD3,0x00,0x40,0x8D,0x14,0x20,0x02,
+    0xA1,0xC8,0xDA,0x12,0x81,0x7F,0xD9,0xF1,0xDB,0x40,0xA4,0xA6,0x2E,0xAF
+  };
+  for (uint8_t b : INIT) if (!oledCmd(b)) return false;
+  return true;
+}
+
+static const uint8_t* glyphOf(char ch) {
+  if (ch >= 'a' && ch <= 'z') ch -= 32;
+  for (const Glyph& g : FONT) if (g.ch == ch) return g.col;
+  return FONT[0].col;
+}
+
+static void oledText(uint8_t page, uint8_t x0, const char* s) {
+  if (page >= OLED_PAGES) return;
+  for (uint8_t x = x0; *s && x <= OLED_W - 6; ++s, x += 6) {
+    const uint8_t* g = glyphOf(*s);
+    for (uint8_t c = 0; c < 5; ++c) fb[page * OLED_W + x + c] = g[c];
+    fb[page * OLED_W + x + 5] = 0;
+  }
+}
+
+// draw text at double size
+static void oledBig(uint8_t page, uint8_t x0, const char* s) {
+  if (page + 1 >= OLED_PAGES) return;
+  for (uint8_t x = x0; *s && x + 11 < OLED_W; ++s, x += 12) {
+    const uint8_t* g = glyphOf(*s);
+    for (uint8_t c = 0; c < 5; ++c) {
+      uint16_t wide = 0;
+      for (uint8_t b = 0; b < 8; ++b) if (g[c] & (1 << b)) wide |= (uint16_t)3 << (b * 2);
+      for (uint8_t d = 0; d < 2; ++d) {
+        fb[page * OLED_W + x + c * 2 + d] = (uint8_t)wide;
+        fb[(page + 1) * OLED_W + x + c * 2 + d] = (uint8_t)(wide >> 8);
+      }
+    }
+  }
+}
+
+static void oledFlush() {
+  if (!oledAddr) return;
+  for (uint8_t p = 0; p < OLED_PAGES; ++p) {
+    if (!oledCmd(0xB0 | p) || !oledCmd(0x00) || !oledCmd(0x10)) return;
+    for (uint8_t col = 0; col < OLED_W; col += 16) {
+      Wire.beginTransmission(oledAddr);
+      Wire.write((uint8_t)0x40);
+      for (uint8_t i = 0; i < 16; ++i) Wire.write(fb[p * OLED_W + col + i]);
+      if (Wire.endTransmission() != 0) return;
+    }
+  }
+}
+
+static uint8_t centerBig(const char* s) {
+  const uint16_t w = (uint16_t)strlen(s) * 12;
+  return (w >= OLED_W) ? 0 : (uint8_t)((OLED_W - w) / 2);
+}
+
+
+
+static void activeDisplayTask(void*) { if(!oledBegin()){vTaskDelete(nullptr);return;} for(;;){memset(fb,0,sizeof(fb));char line[28];snprintf(line,sizeof(line),"ACTIVE %s %d",NODE_ID==4?"TAG":"ANCHOR",NODE_ID);oledText(0,0,line);oledText(2,0,WiFi.status()==WL_CONNECTED?"WIFI CONNECTED":"CONNECTING WIFI");String ip=WiFi.localIP().toString();oledText(4,0,ip.c_str());oledText(6,0,"DE TAI 5 / UWB");oledFlush();vTaskDelay(pdMS_TO_TICKS(500));}}
+WebServer server(80);
+struct Reading {unsigned long seq,at; float range, cir[128]; bool valid;};
+Reading readings[3]={}; float pending[128]; byte pendingAddr[2]; bool pendingOk=false; unsigned long pendingAt=0, bootId=0;
+void activeCaptureReport(const byte* a){pendingOk=false;if(NODE_ID!=4||a[0]<1||a[0]>3||a[1]!=0xA5)return;pendingAddr[0]=a[0];pendingAddr[1]=a[1];pendingOk=DW1000.activeCIR(pending);pendingAt=millis();}
+void onRange(){if(NODE_ID!=4)return;auto* dev=DW1000Ranging.getDistantDevice();if(!dev)return;byte* a=dev->getByteShortAddress();if(a[0]<1||a[0]>3||a[1]!=0xA5)return;auto& r=readings[a[0]-1];float z=dev->getRange();if(!isfinite(z)||z<=0||z>100)return;r.seq++;r.at=millis();r.range=z;r.valid=pendingOk&&pendingAddr[0]==a[0]&&pendingAddr[1]==a[1]&&r.at-pendingAt<40;if(r.valid)memcpy(r.cir,pending,sizeof(pending));pendingOk=false;}
+bool permit(){String origin=server.header("Origin");if(origin.length()&&origin!=WEB_ORIGIN&&origin!="http://localhost:8000"&&origin!="http://127.0.0.1:8000"){server.send(403);return false;}if(origin.length())server.sendHeader("Access-Control-Allow-Origin",origin);server.sendHeader("Access-Control-Allow-Private-Network","true");server.sendHeader("Access-Control-Allow-Methods","GET, OPTIONS");server.sendHeader("Cache-Control","no-store");if(server.method()==HTTP_OPTIONS){server.send(204);return false;}if(server.method()!=HTTP_GET){server.send(405);return false;}return true;}
+void activeSetup(){Serial.begin(115200);bootId=esp_random();char address[24];snprintf(address,sizeof(address),"%02X:A5:00:00:00:00:00:01",NODE_ID+1);DW1000Ranging.initCommunication(PIN_RST,PIN_SS,PIN_IRQ);DW1000Ranging.attachNewRange(onRange);DW1000Ranging.useRangeFilter(false);DW1000.setAntennaDelay(ANTENNA_DELAY);if(NODE_ID==4)DW1000Ranging.startAsTag(address,DW1000.MODE_LONGDATA_FAST_ACCURACY,false);else DW1000Ranging.startAsAnchor(address,DW1000.MODE_LONGDATA_FAST_ACCURACY,false);WiFi.mode(WIFI_STA);WiFi.setSleep(false);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);const char* h[]={"Origin"};const char* modeHeaders[]={"Origin","X-UWB-Request"};server.collectHeaders(modeHeaders,2);registerModeEndpoint(server,"active");server.on("/health",HTTP_ANY,[]{if(permit())server.send(200,"application/json",String("{\"mode\":\"active\",\"id\":")+NODE_ID+"}");});server.on("/ranges",HTTP_ANY,[]{if(!permit())return;if(NODE_ID!=4){server.send(404);return;}String s="{\"mode\":\"active\",\"boot\":"+String(bootId)+",\"links\":[";s.reserve(6500);bool comma=false;for(int i=0;i<3;i++){auto& r=readings[i];unsigned long age=millis()-r.at;if(!r.seq||age>2000)continue;if(comma)s+=',';comma=true;s+="{\"anchor\":"+String(i)+",\"seq\":"+String(r.seq)+",\"age_ms\":"+String(age)+",\"range_m\":"+String(r.range,5)+",\"cir\":";if(!r.valid)s+="null";else{s+='[';for(int k=0;k<128;k++){if(k)s+=',';s+=String(r.cir[k],3);}s+=']';}s+='}';}s+="]}";server.send(200,"application/json",s);});WiFi.setAutoReconnect(true);server.begin();xTaskCreatePinnedToCore(activeDisplayTask,"activeOLED",4096,nullptr,1,nullptr,0);Serial.println("ACTIVE U-FusePF / DE TAI 5");}
+void activeLoop(){if(serviceModeRestart())return;DW1000.pollInterrupt();DW1000Ranging.loop();server.handleClient();static unsigned long last=0;if(millis()-last>2000){last=millis();Serial.print("Active node ");Serial.print(NODE_ID);Serial.print(" IP ");Serial.println(WiFi.localIP());if(NODE_ID==4)for(int i=0;i<3;i++)Serial.printf("A%d seq=%lu range=%.2f CIR=%d age=%lu\n",i,readings[i].seq,readings[i].range,readings[i].valid,millis()-readings[i].at);} }

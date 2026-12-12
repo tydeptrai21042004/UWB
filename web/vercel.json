@@ -1,1 +1,16 @@
-{"framework":null,"buildCommand":null,"installCommand":null,"outputDirectory":"public","functions":{"api/track.js":{"includeFiles":"{weights/js/**,passive_geometry.json}","maxDuration":30}}}
+{
+  "framework": null,
+  "buildCommand": null,
+  "installCommand": null,
+  "outputDirectory": "public",
+  "functions": {
+    "api/track.js": {
+      "includeFiles": "{weights/js/**,passive_geometry.json}",
+      "maxDuration": 30
+    },
+    "api/active-track.js": {
+      "includeFiles": "weights/active_cnn/**",
+      "maxDuration": 30
+    }
+  }
+}

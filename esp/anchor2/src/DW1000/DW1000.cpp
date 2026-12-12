@@ -1816,3 +1816,15 @@ void DW1000Class::getPrettyBytes(byte cmd, uint16_t offset, char msgBuffer[], ui
 	msgBuffer[b++] = '\0';
 	free(readBuf);
 }
+
+// Task-context capture before receiver rearming; first-path aligned 128 magnitudes.
+bool DW1000Class::activeCIR(float* out) {
+ byte idx[2]; readBytes(0x15,5,idx,2); unsigned raw=idx[0]|(unsigned(idx[1])<<8), first=raw>>6;
+ if (!first || first+128>=992) return false;
+ byte old[2],clk[2],buf[517]; readBytes(0x36,0,old,2);
+ clk[0]=(old[0]&~0x0c)|0x48; clk[1]=old[1]|0x80;
+ writeBytes(0x36,0,clk,2); readBytes(0x25,first*4,buf,sizeof(buf)); writeBytes(0x36,0,old,2);
+ float amp[129], peak=0, frac=(raw&63)/64.0f;
+ for(unsigned i=0;i<129;i++){unsigned k=1+4*i; int16_t re=int16_t(buf[k]|(unsigned(buf[k+1])<<8)), im=int16_t(buf[k+2]|(unsigned(buf[k+3])<<8)); amp[i]=hypotf(float(re),float(im));}
+ for(unsigned i=0;i<128;i++){out[i]=(1-frac)*amp[i]+frac*amp[i+1]; if(out[i]>peak)peak=out[i];} return peak>0;
+}

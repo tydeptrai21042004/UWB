@@ -100,7 +100,7 @@ void DW1000RangingClass::initCommunication(uint8_t myRST, uint8_t mySS, uint8_t 
 	_timerDelay       = DEFAULT_TIMER_DELAY;
 	
 	
-	DW1000.begin(myIRQ, myRST);
+	DW1000.begin(myIRQ, myRST, false);
 	DW1000.select(mySS);
 }
 
@@ -704,7 +704,16 @@ void DW1000RangingClass::handleSent() {
 	_sentAck = true;
 }
 
+extern void activeCaptureReport(const byte* address);
 void DW1000RangingClass::handleReceived() {
+    if (_type == TAG && DW1000.getDataLength() >= SHORT_MAC_LEN + 9) {
+        byte packet[LEN_DATA];
+        DW1000.getData(packet, LEN_DATA);
+        if (packet[0] == FC_1 && packet[1] == FC_2_SHORT && packet[SHORT_MAC_LEN] == RANGE_REPORT) {
+            byte address[2]; _globalMac.decodeShortMACFrame(packet, address);
+            activeCaptureReport(address);
+        }
+    }
 	// status change on received success
 	_receivedAck = true;
 }

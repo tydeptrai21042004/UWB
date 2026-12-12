@@ -1,0 +1,1 @@
+Publish only model.json and manifest.json from train_active_cnn.py (format active-ufusepf-residual-v2). Three networks: CIR residual CNN, variance residual CNN, reliability network. Old active-v1 and synthetic-smoke weights are rejected. Never copy passive weights here.

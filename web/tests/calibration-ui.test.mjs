@@ -18,7 +18,7 @@ function fixture(){
   // Replace the real timer implementation through the sandbox setTimeout global.
   ctx.setTimeout=(resolve,ms)=>{now+=ms;resolve();};
   const samples=Array(128).fill(5);
-  const ok=(_c,i,path)=>path==='/health'?{id:[0,1,2,4][i]}:path.startsWith('/cir')?{samples}:{ok:true};
+  const ok=(_c,i,path)=>path==='/health'?{id:[0,1,2,4][i],mode:'passive'}:path.startsWith('/cir')?{samples}:{ok:true};
   handler=ok;
   return {run,requests,ok,samples,writes,removals,setHandler:f=>handler=f,step:()=>run('cycle(config)'),advance:ms=>{now+=ms},snapshot:()=>captured};
 }

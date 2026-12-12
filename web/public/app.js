@@ -35,7 +35,7 @@ const stats = rows => {
   const mean = Array.from({length:128}, (_,i) => rows.reduce((s,r) => s+r[i],0)/rows.length);
   return [mean, mean.map((m,i) => rows.reduce((s,r) => s+(r[i]-m)**2,0)/rows.length)];
 };
-const key = () => 'ufusepf-background-v64:'+JSON.stringify([geometry,config.ips]);
+const key = () => 'ufusepf-background-dual-v1:'+JSON.stringify([geometry,config.ips]);
 const validPoint = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 const validSamples = a => Array.isArray(a) && a.length===128 && a.every(x=>Number.isFinite(x)&&x>=0&&x<=1e6) && a.some(x=>x>0);
 const put = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = value; };
@@ -216,7 +216,7 @@ async function cycle(c){
   expireCalibration();
   if(!c.checked||Date.now()-(c.healthAt||0)>=HEALTH_INTERVAL_MS){
     const online=[];
-    await Promise.all(ids.map(async(id,i)=>{try{const h=await node(c,i,'/health','GET',cal?Math.min(1000,Math.max(1,calUntil-Date.now())):c.checked?1000:15000);if(h.id===id)online.push(id);else console.warn(`[UWB] Node ${id}: ID mismatch`,h);}catch(e){if(current())console.warn(`[UWB] Node ${id} health:`,e);}}));
+    await Promise.all(ids.map(async(id,i)=>{try{const h=await node(c,i,'/health','GET',cal?Math.min(1000,Math.max(1,calUntil-Date.now())):c.checked?1000:15000);if(h.id===id&&h.mode==='passive')online.push(id);else console.warn(`[UWB] Node ${id}: ID mismatch`,h);}catch(e){if(current())console.warn(`[UWB] Node ${id} health:`,e);}}));
     if(!current())return;c.online=online;c.checked=true;c.healthAt=Date.now();
   }
   const online=c.online,frames={};
