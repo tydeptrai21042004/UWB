@@ -46,11 +46,15 @@ def run_particle_filter(
     adaptive: bool,
     global_scale_ns: float,
     c_m_per_ns: float = 0.299792458,
+    link_quality: np.ndarray | None = None,
 ) -> tuple[np.ndarray, ParticleFilterDiagnostics]:
     rng = np.random.default_rng(seed)
     measurements = np.asarray(tof_total_hat_ns, dtype=np.float64)
     scales = np.asarray(predicted_scale_ns, dtype=np.float64)
     n_time, n_links = measurements.shape
+    quality = np.ones_like(measurements) if link_quality is None else np.asarray(link_quality, dtype=float)
+    if quality.shape != measurements.shape or not np.isfinite(quality).all() or np.any((quality<0)|(quality>1)):
+        raise ValueError('Invalid link quality')
     n_particles = cfg.num_particles
     bounds = np.asarray(cfg.bounds_xy, dtype=np.float64)
 
@@ -74,6 +78,8 @@ def run_particle_filter(
 
         log_w = np.log(np.maximum(weights, 1e-300))
         for link, (i, j) in enumerate(data.link_pairs):
+            if quality[t,link] == 0 or not np.isfinite(measurements[t,link]):
+                continue
             expected = (
                 np.linalg.norm(particles[:, :2] - data.anchors[i], axis=1)
                 + np.linalg.norm(particles[:, :2] - data.anchors[j], axis=1)
@@ -89,7 +95,7 @@ def run_particle_filter(
                 )
             else:
                 log_like = good
-            log_w += log_like
+            log_w += quality[t,link] * log_like
 
         log_w -= logsumexp(log_w)
         weights = np.exp(log_w)

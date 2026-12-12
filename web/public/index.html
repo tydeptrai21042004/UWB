@@ -7,14 +7,14 @@
   <meta name="description" content="Đồ án tốt nghiệp của Trần Trung Kiên – Hệ thống phát hiện và theo dõi người bằng radar UWB đa tĩnh">
   <title>U-FusePF | Đồ án tốt nghiệp – Trần Trung Kiên</title>
   <link rel="stylesheet" href="/style.css?v=role3">
-  <script src="/app.js?v=dual-2" defer></script>
+  <script src="/app.js?v=demo4" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#overview">Skip to tracking overview</a>
 <header class="topbar">
   <div class="topbar-inner">
     <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="11"/><circle cx="16" cy="16" r="6"/><path d="M16 16 26 6"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg></span><span><strong>U-FusePF</strong><small>RADAR CONSOLE</small></span></a>
-    <nav aria-label="Dashboard sections"><a href="/modes.html">Device setup</a><a href="/active.html">Active</a><a href="/">Passive</a><a href="#overview">Overview</a><a href="#connection-panel">Setup</a><a href="#diagnostics">Diagnostics</a></nav>
+    <nav aria-label="Dashboard sections"><a href="/demo.html">Demo</a><a href="/modes.html">Device setup</a><a href="/active.html">Active</a><a href="/">Passive</a><a href="#overview">Overview</a><a href="#connection-panel">Setup</a><a href="#diagnostics">Diagnostics</a></nav>
     <span class="session-indicator"><span id="session-dot" class="dot"></span><span id="session-label">Disconnected</span></span>
   </div>
 </header>
@@ -42,13 +42,13 @@
     <section class="panel device-panel" aria-labelledby="devices-heading">
       <div class="panel-head"><div><div class="eyebrow">HARDWARE</div><h2 id="devices-heading">Device health</h2><p>Local network reachability</p></div><span id="device-summary" class="pill">Not checked</span></div>
       <div id="devices" class="device-list"></div>
-      <div class="info-note"><strong>Fault-tolerant tracking</strong><p>One missing node leaves three links. Fewer than three valid links prevent live positioning. Recovery requires fresh CIR samples.</p></div>
+      <div class="info-note"><strong>Fault-tolerant tracking</strong><p>One missing non-coordinator node can leave three links. Node 0 must be online for the scheduler. Fewer than three valid links prevent live positioning. Recovery requires fresh CIR samples.</p></div>
     </section>
   </div>
   <div class="setup-layout" id="diagnostics">
     <section class="panel connection" id="connection-panel" aria-labelledby="connection-heading">
       <div class="panel-head"><div><div class="eyebrow">STEP 01 / NETWORK</div><h2 id="connection-heading">Connect sensing nodes</h2><p>Use four distinct private IPv4 addresses on Wi-Fi P412.</p></div><span class="pill" id="connect-state">Idle</span></div>
-      <form id="connect" autocomplete="off">
+      <label>Room geometry (metres; node order 0,1,2,4)<textarea id="room-geometry" rows="3">{"anchors":[[0,0],[3,0],[3,3],[0,3]],"bounds_xy":[[0,3],[0,3]]}</textarea></label><label class="geometry-confirm"><input id="geometry-confirm" type="checkbox"> I measured and verified the coordinates and node order.</label><label>Tracking algorithm<select id="pf-method"><option value="link-adaptive">Link-Adaptive U-FusePF</option><option value="original">Original U-FusePF</option></select></label><form id="connect" autocomplete="off">
         <div class="input-grid">
           <label for="ip0">Node 0 <input id="ip0" placeholder="192.168.1.101" inputmode="text" autocapitalize="off" spellcheck="false" required></label>
           <label for="ip1">Node 1 <input id="ip1" placeholder="192.168.1.102" inputmode="text" autocapitalize="off" spellcheck="false" required></label>
@@ -66,7 +66,7 @@
       <div class="cal-total"><strong id="progress">0 / 6 links calibrated</strong><span id="cal-count">0%</span></div><div class="meter large"><span id="cal-meter"></span></div>
       <div id="cal-links" class="cal-links"></div>
       <div class="info-note"><p>Collect five valid CIR samples per link within 60 seconds. Isolated misses do not reset progress. Eight consecutive fresh samples are still required for inference. For an occupied-room reference, keep occupants still during capture and move afterwards; stationary people may be suppressed.</p></div>
-      <p id="radio-summary" class="message" aria-live="polite">Radio links not checked.</p>
+      <details><summary>12 directed radio paths (reverse = diagnostics only)</summary><pre id="directed-summary">Awaiting coordinator scan.</pre><pre id="node-radio-summary"></pre></details><p id="radio-summary" class="message" aria-live="polite">Radio links not checked.</p>
       <p id="reference-mode" class="message" role="status">No reference selected.</p>
       <p id="cal-notice" class="message" role="status"></p>
       <button id="cal" class="button primary" type="button" disabled>Start empty-room calibration</button>
@@ -77,6 +77,6 @@
     <section class="panel model-panel" aria-labelledby="model-heading"><div class="panel-head"><div><div class="eyebrow">INFERENCE BACKEND</div><h2 id="model-heading">U-FusePF model</h2><p>Original CNN experts and Student-t particle filter</p></div><button id="refresh-model" class="button secondary compact" type="button">Check model</button></div><div id="model-ready" class="model-state" data-tone="neutral">Checking model…</div><dl class="model-details"><div><dt>Method</dt><dd id="model">—</dd></div><div><dt>Weight provenance</dt><dd id="provenance">—</dd></div><div><dt>Deployment weights</dt><dd><code>web/weights/js/</code></dd></div></dl><p id="error" class="error" role="alert" hidden></p><p class="muted">Publish <code>model.json</code> and <code>manifest.json</code> together after training. No fallback model is used.</p></section>
   </div>
   <footer><div><strong>U-FusePF</strong> <span>· Passive radar monitoring</span></div><p lang="vi"><strong>Đồ án tốt nghiệp của Trần Trung Kiên</strong></p><p>Live CIR profiles are sent to the inference backend. Hosted Vercel operation requires Internet; no cloud database is used. Calibration and session state remain in this browser. Estimates assume a person is present; this is not a presence detector.</p></footer>
-</main>
+<section class="panel"><div class="eyebrow">LOCAL DATA / OPTIONAL TRANSFER LEARNING</div><h2>Record labelled passive observations</h2><p>Complete empty-room calibration of all six links. Mark ground truth on the floor. Stay at one point until recording stops; use different session IDs for train, validation and test. This data is not automatically treated as measured accuracy evidence.</p><div class="input-grid"><label>Session<input id="capture-session" placeholder="room1-train-session1"></label><label>Split<select id="capture-split"><option>train</option><option>val</option><option>test</option></select></label><label>Ground truth x (m)<input id="capture-x" type="number" step="0.01"></label><label>Ground truth y (m)<input id="capture-y" type="number" step="0.01"></label></div><div class="form-actions"><button id="capture-start" class="button primary">Record fixed point</button><button id="capture-stop" class="button secondary">Stop recording</button><button id="capture-export" class="button secondary">Export local recording</button></div><p id="capture-status" role="status">No local labels recorded.</p></section></main>
 </body>
 </html>

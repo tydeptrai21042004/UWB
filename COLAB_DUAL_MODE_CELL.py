@@ -15,6 +15,12 @@ ACTIVE_CACHE = Path('/content/UWB_ACTIVE_DATA')
 ACTIVE_SEED = 11
 ACTIVE_BATCH_SIZE = 128
 EPOCHS = 50
+ACTIVE_AUGMENT = .25  # training only; validation and test unchanged
+ACTIVE_FINE_TUNE_DATA = ''  # optional independently labelled local JSONL
+PASSIVE_FINE_TUNE_RECORDING = ''  # optional passive_local_recording.json exported by UI
+PASSIVE_FINE_TUNE_MAT = ''  # optional local labelled MAT on the same delay grid
+PASSIVE_FINE_TUNE_SPLITS = ''  # JSON train/val/test indices + per-frame session IDs
+FINE_TUNE_EPOCHS = 10
 CASES = [1, 2, 3]
 SEEDS = [11, 22, 33]
 REPO = Path('/content/UWB')
@@ -52,13 +58,25 @@ if TRAIN_ACTIVE:
         source = 'user'
     else: raise ValueError('ACTIVE_SOURCE must be public or local')
     active = OUT/'active_results'
-    run(sys.executable, '-u', REPO/'python_training/train_active_cnn.py', '--data', data, '--output', active, '--epochs', EPOCHS, '--seed', ACTIVE_SEED, '--batch-size', ACTIVE_BATCH_SIZE, '--source', source)
+    run(sys.executable, '-u', REPO/'python_training/train_active_cnn.py', '--data', data, '--output', active, '--epochs', EPOCHS, '--seed', ACTIVE_SEED, '--batch-size', ACTIVE_BATCH_SIZE, '--source', source, '--augment', ACTIVE_AUGMENT)
+    if ACTIVE_FINE_TUNE_DATA:
+        tuned=OUT/'active_finetuned'
+        run(sys.executable,'-u',REPO/'python_training/train_active_cnn.py','--data',ACTIVE_FINE_TUNE_DATA,'--output',tuned,'--epochs',FINE_TUNE_EPOCHS,'--seed',ACTIVE_SEED,'--batch-size',ACTIVE_BATCH_SIZE,'--source','user','--init',active/'checkpoint.pt','--augment',ACTIVE_AUGMENT,'--lr',.0001)
+        active=tuned
     target = OUT/'publish/web/weights/active_cnn'; target.mkdir(parents=True, exist_ok=True)
     for name in ['model.json','manifest.json']:
         shutil.copy2(active/name, target/name)
 if TRAIN_PASSIVE:
     passive = OUT/'passive_results'
-    run(sys.executable, '-u', REF/'scripts/run_eth_measured.py', '--cache', CACHE, '--output', passive, '--epochs', EPOCHS, '--batch-size', 128, '--window', .1, '--min-packets', 5, '--cases', *CASES, '--seeds', *SEEDS, '--export-js')
+    run(sys.executable, '-u', REF/'scripts/run_eth_measured.py', '--cache', CACHE, '--output', passive, '--epochs', EPOCHS, '--batch-size', 128, '--window', .1, '--min-packets', 5, '--cases', *CASES, '--seeds', *SEEDS, '--export-js', '--export-replay')
+    if PASSIVE_FINE_TUNE_RECORDING:
+        PASSIVE_FINE_TUNE_MAT=OUT/'passive_local.mat'; PASSIVE_FINE_TUNE_SPLITS=OUT/'passive_local_splits.json'
+        run(sys.executable,REF/'scripts/prepare_local_passive.py','--recording',PASSIVE_FINE_TUNE_RECORDING,'--reference',CACHE/'eth_measured.mat','--output',PASSIVE_FINE_TUNE_MAT,'--splits',PASSIVE_FINE_TUNE_SPLITS)
+    if PASSIVE_FINE_TUNE_MAT:
+        if not PASSIVE_FINE_TUNE_SPLITS: raise ValueError('Provide independent local session splits')
+        tuned=OUT/'passive_finetuned'
+        run(sys.executable,'-u',REF/'scripts/finetune_local_passive.py','--data',PASSIVE_FINE_TUNE_MAT,'--splits',PASSIVE_FINE_TUNE_SPLITS,'--init',passive/'checkpoints'/f'case{CASES[0]}_seed{SEEDS[0]}','--output',tuned,'--epochs',FINE_TUNE_EPOCHS)
+        passive=tuned
     target = OUT/'publish/web/weights/js'; target.mkdir(parents=True, exist_ok=True)
     for name in ['model.json','manifest.json']:
         shutil.copy2(passive/'web_weights'/name, target/name)

@@ -223,6 +223,28 @@ def evaluate_scenario(
         trajectories[method] = trajectory
         tracking_errors[method] = 100.0 * np.linalg.norm(trajectory - obs.true_xy, axis=1)
 
+    # Additional experiment, clearly separated from original benchmark rows.
+    # Simulate radio availability, not signal-level NLoS; quality uses only received/missed slots.
+    if "proposed" in models:
+        availability_rng = np.random.default_rng(seed + case_id * 1301)
+        extra = []
+        for missing in (0, 1, 2):
+            available = np.ones((n,l), dtype=float)
+            if missing:
+                # A subset of poor links drops more often, without reading target labels.
+                bad = availability_rng.choice(l, size=min(missing,l), replace=False)
+                available[:,bad] = (availability_rng.random((n,len(bad))) >= .65)
+            quality = np.zeros_like(available)
+            for t in range(n):
+                past = available[max(0,t-19):t+1]
+                quality[t] = available[t] * (past.sum(0)+2)/(len(past)+2)
+            valid = available.sum(1)>=3
+            for name,q,mean in (("Equal modality mean + same adaptive PF",available,.5*(cir_delay_flat+var_delay_flat)),("U-FusePF original",available,fused_delay_flat),("Link-Adaptive U-FusePF",quality,fused_delay_flat)):
+                trajectory, diag = run_particle_filter(_reshape_samples(mean,n,l)+data.tof_los_ns[None,:],_reshape_samples(fused_scale_flat,n,l),data,obs.time_s,cfg.particle_filter,seed=seed+700+case_id,adaptive=True,global_scale_ns=models["proposed"].global_scale_ns,c_m_per_ns=cfg.c_m_per_ns,link_quality=q)
+                extra.append({"case":case_id,"seed":seed,"scenario":scenario,"missing_prone_links":missing,"method":name,"tracking_availability":float(valid.mean()),"mean_link_coverage":float(available.mean()),"pf_ms_per_update":diag.runtime_ms_per_update,**(tracking_metrics(trajectory[valid],obs.true_xy[valid]) if valid.any() else {})})
+        ensure_dir(output_dir)
+        pd.DataFrame(extra).to_csv(output_dir/f"link_ablation_case{case_id}_{scenario}_seed{seed}.csv",index=False)
+
     if data.description.startswith("ETH Zurich measured") and scenario == "los":
         row, trajectory = evaluate_classical(data, obs, case_id, seed, scenario, cfg)
         rows.append(row)

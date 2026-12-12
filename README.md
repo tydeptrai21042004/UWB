@@ -53,3 +53,6 @@ node --experimental-strip-types --test tests/firmware_host.test.ts
 ```
 
 The first script uses temporary random-initialized test checkpoints with controlled bias solely for numerical parity; it tests all four single-node failures, recovery, malformed and insufficient link sets. The weights are never published. Historical scalar-range TypeScript source is legacy research; the active residual CNN trainer and API are now part of the dual-mode runtime. See `TEST_REPORT.md` for limitations.
+
+## Demo update
+See [DEMO_MULTIMODE_UPDATE.md](DEMO_MULTIMODE_UPDATE.md) for the cumulative scheduler, replay, adaptive link, and fine-tuning patch.

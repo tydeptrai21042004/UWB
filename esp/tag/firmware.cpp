@@ -1,6 +1,7 @@
 // Passive multistatic UWB: all four nodes stay fixed. No Internet or cloud.
 #define NODE_ID 4
 #include "Arduino.h"
+#include "esp_system.h"
 #include "dual_mode.h"
 #include "SPI.h"
 #include "WiFi.h"
@@ -197,6 +198,18 @@ static_assert(sizeof(Report)==524,"CIR1 layout");
 bool readCIR(Report& r);
 static uint32_t txAt=0; static Feedback lastFeedback={}; static bool haveFeedback=false;
 static Report latest; static bool haveCIR=false; static uint32_t cirAt=0;
+// Coordinator owns the radio schedule. Reverse links are diagnostics only.
+static const uint8_t SLOT_TX[12]={0,0,0,1,1,2,1,2,4,2,4,4};
+static const uint8_t SLOT_RX[12]={1,2,4,2,4,4,0,0,0,1,1,2};
+static Report batchReports[5]; static uint32_t batchAt[5]={}, batchCount[5]={};
+static bool batchValid[5]={};
+static uint32_t scanLease=0, nextSlotAt=0, scanSeq=0, bootId=0;
+static bool scanEnabled=false, pendingReply=false;
+static uint32_t replyAt=0, replySeq=0, lastCommand=0; static bool commandSeen=false;
+static uint8_t replyDst=0;
+static const uint32_t SLOT_MS=100, LEASE_MS=5000;
+static bool scanning(uint32_t now){return scanEnabled&&(int32_t)(scanLease-now)>0;}
+
 // Counters are owned by the main task, not by interrupt callbacks or the OLED task.
 struct DebugCounters {
  uint32_t txRequested,txDone,txTimeout,rxFrames,rxOther,rxBadLength,radioErrors;
@@ -251,7 +264,7 @@ static void debugTick(){
 }
 static bool known(unsigned id){return id==0||id==1||id==2||id==4;}
 void listen(){DW1000.newReceive();DW1000.setDefaults();DW1000.receivePermanently(false);DW1000.startReceive();}
-void sendFrame(uint32_t seq,uint8_t dst){Frame f={0x5543,NODE_ID,dst,seq}; ++dbg.txRequested;dbg.txSeq=seq;dbg.txDst=dst;transmitting=true;txAt=millis();gotTx=false;gotRx=false;DW1000.newTransmit();DW1000.setDefaults();DW1000.setData((byte*)&f,sizeof(f));DW1000.startTransmit();}
+void sendFrame(uint32_t seq,uint8_t dst,uint16_t magic=0x5543){Frame f={magic,NODE_ID,dst,seq}; ++dbg.txRequested;dbg.txSeq=seq;dbg.txDst=dst;transmitting=true;txAt=millis();gotTx=false;gotRx=false;DW1000.newTransmit();DW1000.setDefaults();DW1000.setData((byte*)&f,sizeof(f));DW1000.startTransmit();}
 // Read accumulator immediately after reception, before rearming RX.
 // RX_TIME FP_INDEX is Q10.6. ACC_MEM starts with a dummy byte, then signed I/Q pairs.
 bool readCIR(Report& r){
@@ -276,13 +289,17 @@ bool authorized(){
 }
 void configureHTTP(){const char* headers[]={"Origin","X-UWB-Request","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
  registerModeEndpoint(http,"passive",NODE_ID);
+ http.on("/scan",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}if(NODE_ID!=0){http.send(400,"text/plain","Coordinator is Node 0");return;}if(http.arg("run")!="1"&&http.arg("run")!="0"){http.send(400);return;}uint32_t now=millis();if(http.arg("run")=="1"){if(!scanning(now))nextSlotAt=now;scanEnabled=true;scanLease=now+LEASE_MS;}else scanEnabled=false;http.send(200,"application/json","{\"ok\":true}");});
+ http.on("/batch",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}String out="{\"id\":"+String(NODE_ID)+",\"boot\":"+String(bootId)+",\"scan_seq\":"+String(scanSeq)+",\"scanning\":"+(scanning(millis())?"true":"false")+",\"tx_done\":"+String(dbg.txDone)+",\"tx_timeout\":"+String(dbg.txTimeout)+",\"rx_frames\":"+String(dbg.rxFrames)+",\"cir_fail\":"+String(dbg.cirBad)+",\"reports\":[";out.reserve(6500);bool comma=false;for(int src=0;src<5;src++){if(!batchValid[src]||millis()-batchAt[src]>3000)continue;if(comma)out+=',';comma=true;out+="{\"tx\":"+String(src)+",\"seq\":"+String(batchReports[src].seq)+",\"count\":"+String(batchCount[src])+",\"age_ms\":"+String(millis()-batchAt[src])+",\"samples\":[";for(int k=0;k<128;k++){if(k)out+=',';out+=String(batchReports[src].magnitude[k],5);}out+="]}";}out+="]}";http.send(200,"application/json",out);});
+
  http.on("/health",HTTP_ANY,[]{if(!authorized())return;++dbg.httpHealth;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"mode\":\"passive\",\"id\":")+NODE_ID+",\"tag_id\":"+selectedTag+",\"role\":\"fixed\"}");});
- http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;++dbg.httpPulse;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){++dbg.pulseRejected;http.send(400,"text/plain","Invalid pulse");return;}sendFrame(seq,dst);http.send(200,"application/json","{\"ok\":true}");});
+ http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;++dbg.httpPulse;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(scanning(millis())||pendingReply||transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){++dbg.pulseRejected;http.send(400,"text/plain","Invalid pulse");return;}sendFrame(seq,dst);http.send(200,"application/json","{\"ok\":true}");});
  http.on("/cir",HTTP_ANY,[]{if(!authorized())return;++dbg.httpCIR;if(http.method()!=HTTP_GET){http.send(405);return;}if(!haveCIR||millis()-cirAt>1500||http.arg("seq")!=String(latest.seq)||http.arg("tx")!=String(latest.tx)){++dbg.cirMiss;http.send(404,"text/plain","No fresh matching CIR");return;}String out="{\"samples\":[";out.reserve(2200);for(int k=0;k<128;k++){if(k)out+=',';out+=String(latest.magnitude[k],5);}out+="]}";http.send(200,"application/json",out);});
  http.on("/feedback",HTTP_ANY,[]{if(!authorized())return;++dbg.httpFeedback;if(http.method()!=HTTP_POST){http.send(405);return;}Feedback f;String cmd=http.arg("cmd");if(!parseFeedback(cmd.c_str(),f)||!newerFeedback(f,lastFeedback,haveFeedback)){++dbg.feedbackRejected;http.send(400);return;}f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);http.send(200,"application/json","{\"ok\":true}");});}
 void setup(){
  if (readActiveMode()) { activeSetup(); return; }
  Serial.begin(115200);
+ bootId=esp_random(); scanSeq=(esp_random()%100000000)*12U;
  Serial.printf("\n[BOOT] UWB passive node=%d role=%s baud=115200\n",NODE_ID,"FIXED");
  Serial.printf("[BOOT] SPI default pins; DW1000 RST=%d IRQ=%d CS=%d OLED SDA=%d SCL=%d\n",PIN_RST,PIN_IRQ,PIN_SS,OLED_SDA,OLED_SCL);
  Serial.println("[DW1000] Initializing SPI and channel 5...");SPI.begin();DW1000.begin(PIN_IRQ,PIN_RST,false);DW1000.select(PIN_SS);DW1000.newConfiguration();DW1000.setDefaults();DW1000.setDeviceAddress(NODE_ID+1);DW1000.setNetworkId(10);DW1000.enableMode(DW1000.MODE_LONGDATA_FAST_ACCURACY);DW1000.setChannel(DW1000.CHANNEL_5);DW1000.setReceiverAutoReenable(false);DW1000.interruptOnReceiveTimeout(true);DW1000.setFrameFilter(false);DW1000.commitConfiguration();DW1000.setAntennaDelay(ANTENNA_DELAY);
@@ -290,7 +307,7 @@ void setup(){
  uint8_t devId[4];regIO(0x00,0,devId,sizeof(devId),false);
  uint32_t id=(uint32_t)devId[0]|((uint32_t)devId[1]<<8)|((uint32_t)devId[2]<<16)|((uint32_t)devId[3]<<24);
  Serial.printf("[DW1000] DEV_ID=0x%08lX %s\n",(unsigned long)id,id==0xDECA0130UL?"OK":"UNEXPECTED: check power/SPI/pins");
- DW1000.attachReceivedHandler(rxISR);DW1000.attachSentHandler(txISR);DW1000.attachReceiveFailedHandler(errISR);DW1000.attachReceiveTimeoutHandler(errISR);DW1000.attachErrorHandler(errISR);listen();Serial.println("[DW1000] RX armed; waiting for browser-controlled pulses");
+ DW1000.attachReceivedHandler(rxISR);DW1000.attachSentHandler(txISR);DW1000.attachReceiveFailedHandler(errISR);DW1000.attachReceiveTimeoutHandler(errISR);DW1000.attachErrorHandler(errISR);listen();Serial.println("[DW1000] RX armed; waiting for coordinator scan lease");
  WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.setSleep(false);Serial.printf("[WIFI] Connecting to SSID=%s\n",WIFI_SSID);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configureHTTP();
  displayQueue=xQueueCreate(1,sizeof(Feedback));if(displayQueue&&xTaskCreatePinnedToCore(oledTask,"oled",4096,nullptr,1,nullptr,0)!=pdPASS){vQueueDelete(displayQueue);displayQueue=nullptr;}
  if(!displayQueue)Serial.println("[OLED] Task or queue allocation failed");
@@ -303,12 +320,21 @@ void loop(){
  DW1000.pollInterrupt();
  if(gotTx){gotTx=false;++dbg.txDone;transmitting=false;listen();}
  if(gotRx){gotRx=false;++dbg.rxFrames;Frame f;Report r;bool valid=false;
-  if(DW1000.getDataLength()==sizeof(f)){DW1000.getData((byte*)&f,sizeof(f));if(f.magic==0x5543&&f.dst==NODE_ID&&known(f.src)&&f.src!=NODE_ID){memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=readCIR(r);if(valid)++dbg.cirGood;else ++dbg.cirBad;}else ++dbg.rxOther;}else ++dbg.rxBadLength;
-  listen();if(valid){latest=r;haveCIR=true;cirAt=millis();}
+  if(DW1000.getDataLength()==sizeof(f)){DW1000.getData((byte*)&f,sizeof(f));if(f.magic==0x5544&&f.src==0&&f.dst==NODE_ID&&NODE_ID!=0&&SLOT_TX[f.seq%12]==NODE_ID){
+    if(!commandSeen||f.seq!=lastCommand){commandSeen=true;lastCommand=f.seq;replySeq=f.seq;replyDst=SLOT_RX[f.seq%12];replyAt=millis()+12;pendingReply=true;}
+  }else if(f.magic==0x5543&&f.dst==NODE_ID&&known(f.src)&&f.src!=NODE_ID){memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=readCIR(r);if(valid)++dbg.cirGood;else ++dbg.cirBad;}else ++dbg.rxOther;}else ++dbg.rxBadLength;
+  listen();if(valid){latest=r;haveCIR=true;cirAt=millis();batchReports[r.tx]=r;batchAt[r.tx]=cirAt;batchValid[r.tx]=true;++batchCount[r.tx];}
  }
  if(gotErr){gotErr=false;++dbg.radioErrors;if(!transmitting)listen();}
  if(transmitting&&millis()-txAt>50){++dbg.txTimeout;transmitting=false;listen();}
  if(WiFi.status()==WL_CONNECTED){if(!httpStarted){http.begin();httpStarted=true;String ip=WiFi.localIP().toString();debugLine("[WIFI] Connected node=%d IP=%s; HTTP port 80",NODE_ID,ip.c_str());}http.handleClient();}else if(httpStarted){http.stop();httpStarted=false;debugLine("[WIFI] Disconnected; HTTP stopped; auto reconnect enabled");}
+ // A missed command or failed transmission is retried at the next scheduled slot.
+ uint32_t now=millis();
+ if(pendingReply&&(int32_t)(now-replyAt)>=0){pendingReply=false;if(!transmitting&&now-replyAt<25)sendFrame(replySeq,replyDst);}
+ if(NODE_ID==0&&scanning(now)&&!transmitting&&(int32_t)(now-nextSlotAt)>=0){
+   nextSlotAt=now+SLOT_MS;uint32_t q=scanSeq++;unsigned slot=q%12;
+   if(SLOT_TX[slot]==0)sendFrame(q,SLOT_RX[slot]);else sendFrame(q,SLOT_TX[slot],0x5544);
+ }
  debugTick();
  delay(1);
 }

@@ -11,6 +11,10 @@
     "api/active-track.js": {
       "includeFiles": "weights/active_cnn/**",
       "maxDuration": 30
+    },
+    "api/replay-track.js": {
+      "includeFiles": "{weights/js/**,passive_geometry.json}",
+      "maxDuration": 30
     }
   }
 }

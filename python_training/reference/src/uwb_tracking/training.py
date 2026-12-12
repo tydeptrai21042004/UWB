@@ -321,15 +321,26 @@ def train_models_for_case(
     checkpoint_dir: str | Path,
     proposed_ablation: str = "full",
     include_proposed: bool = True,
+    init_dir: Path | None = None,
+    validation_indices: np.ndarray | None = None,
 ) -> dict[str, TrainedModel]:
     cfg._delay_max_ns = float(data.delay_grid_ns[-1])  # type: ignore[attr-defined]
     cfg._delay_start_ns = float(data.delay_grid_ns[0])  # type: ignore[attr-defined]
     grid = np.linspace(cfg._delay_start_ns, cfg._delay_max_ns, cfg.model.input_length)
     cfg._delay_step_ns = float(grid[1] - grid[0]) if grid.size > 1 else 1.0  # type: ignore[attr-defined]
 
-    train_core, val_idx = _time_level_train_val_split(
-        train_indices, seed, val_fraction=cfg.model.paper_validation_fraction
-    )
+    if validation_indices is None:
+        train_core, val_idx = _time_level_train_val_split(train_indices, seed, val_fraction=cfg.model.paper_validation_fraction)
+    else:
+        train_core, val_idx = np.asarray(train_indices), np.asarray(validation_indices)
+        if np.intersect1d(train_core,val_idx).size:raise ValueError('Train/validation overlap')
+        if cfg.model.paper_validation_mode!='time':raise ValueError('Explicit validation requires time split')
+    def warm(model, filename):
+        if init_dir is None:return
+        state=torch.load(Path(init_dir)/filename,map_location='cpu',weights_only=True)
+        if state['input_length']!=cfg.model.input_length or abs(state['delay_max_ns']-cfg._delay_max_ns)>1e-6 or abs(state['delay_start_ns']-cfg._delay_start_ns)>1e-6 or state['paper_indexing_mode']!=cfg.model.paper_indexing_mode:
+            raise ValueError('Fine-tuning requires the pretrained delay grid/indexing contract')
+        model.load_state_dict(state['state_dict'])
     clean_train = prepare_inputs(data, subset_observations(data, train_core), cfg.model.input_length)
     val = prepare_inputs(data, subset_observations(data, val_idx), cfg.model.input_length)
 
@@ -382,6 +393,7 @@ def train_models_for_case(
     models: dict[str, TrainedModel] = {}
     set_seed(seed + 101)
     paper_cir_model = PaperResidualCNN(cfg.model.input_length, input_mean=cir_mean)
+    warm(paper_cir_model,"paper_cir.pt")
     models["paper_cir"] = train_one(
         "Official CIR-CNN",
         paper_cir_model,
@@ -397,6 +409,7 @@ def train_models_for_case(
     )
     set_seed(seed + 202)
     paper_var_model = PaperResidualCNN(cfg.model.input_length, input_mean=var_mean)
+    warm(paper_var_model,"paper_var.pt")
     models["paper_var"] = train_one(
         "Official Variance-CNN",
         paper_var_model,
@@ -413,6 +426,7 @@ def train_models_for_case(
     if include_proposed:
         set_seed(seed + 303)
         proposed_model = UncertaintyFusionNet(cfg.model.min_scale_fraction, ablation=proposed_ablation)
+        warm(proposed_model,f"proposed_{proposed_ablation}.pt")
         models["proposed"] = train_one(
             f"U-FusePF ({proposed_ablation})",
             proposed_model,

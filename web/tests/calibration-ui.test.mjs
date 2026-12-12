@@ -81,3 +81,17 @@ test('all 404 responses cannot fabricate calibration or inference',async()=>{
   assert.equal(f.run('cal'),null);assert.equal(f.run('Object.keys(bg).length'),0);assert.equal(f.writes.length,0);
   assert.match(f.run('calNotice'),/0\/6 links calibrated/);
 });
+test('coordinator batch deduplicates frames, retains ring after misses, and counts scheduled slots',async()=>{
+  const f=fixture();let seq=120,report=true;
+  f.run('config.scheduler=true; resetBatch();');
+  f.setHandler((_c,i,path)=>{if(path==='/scan?run=1')return {ok:true};if(path==='/batch')return {id:[0,1,2,4][i],boot:123+i,scan_seq:i===0?seq:0,scanning:i===0,reports:i===1&&report?[{tx:0,seq:120,age_ms:0,samples:f.samples}]:[]};return f.ok(_c,i,path);});
+  await f.step();seq=121;await f.step();assert.equal(f.run('rings[0].length'),1);assert.equal(f.run('directedStats[0].successes'),1);
+  await f.step();assert.equal(f.run('rings[0].length'),1);report=false;seq=133;await f.step();assert.equal(f.run('rings[0].length'),1);assert.equal(f.run('directedStats[0].attempts'),2);
+  f.advance(16000);await f.step();assert.equal(f.run('rings[0].length'),0);assert.equal(f.run('Object.keys(pendingFrames).length'),0);
+});
+test('reverse directions never enter calibrated forward ring',async()=>{
+  const f=fixture();let seq=120;
+  f.run('config.scheduler=true;resetBatch();');
+  f.setHandler((_c,i,path)=>path==='/scan?run=1'?{ok:true}:path==='/batch'?{id:[0,1,2,4][i],boot:10+i,scan_seq:i===0?seq:0,scanning:i===0,reports:i===0&&seq>126?[{tx:1,seq:126,age_ms:0,samples:f.samples}]:[]}:f.ok(_c,i,path));
+  await f.step();seq=127;await f.step();assert.equal(f.run('directedStats[6].successes'),1);assert.equal(f.run('rings.every(r=>!r.length)'),true);
+});

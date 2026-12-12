@@ -12,7 +12,15 @@ let bg = {}, rings = pairs.map(() => []), cal = null, modelInfo = null;
 let state = {}, connecting = false, modelRequest = 0;
 const CAL_SAMPLES=5, RING_SAMPLES=8, LINK_TEST_SAMPLES=3;
 const CAL_WINDOW_MS=60000, HEALTH_INTERVAL_MS=5000, LINK_FRESH_MS=20000;
-const CIR_POLL_MS=1200;
+const CIR_POLL_MS=1200, WINDOW_MAX_MS=15000, OBS_MAX_MS=2500;
+const directed=[[0,1],[0,2],[0,4],[1,2],[1,4],[2,4],[1,0],[2,0],[4,0],[2,1],[4,1],[4,2]];
+let localCapture=null,captureFrames=[],capturePending={},captureGeometry=null,captureBackground=null;
+let ringTimes=pairs.map(()=>[]), pendingFrames={}, directedStats=directed.map(()=>({attempts:0,successes:0,at:0,recent:[]})), batchBoot={}, scanStart=null, scanNext=null, batchSeen={};
+function resetBatch(){ringTimes=pairs.map(()=>[]);pendingFrames={};directedStats=directed.map(()=>({attempts:0,successes:0,at:0,recent:[]}));batchBoot={};scanStart=null;scanNext=null;batchSeen={};}
+function clearLive(){localCapture=null;capturePending={};rings=pairs.map(()=>[]);ringTimes=pairs.map(()=>[]);pendingFrames={};pf=null;}
+function trimRing(k,now){while(ringTimes[k].length&&now-ringTimes[k][0]>WINDOW_MAX_MS){ringTimes[k].shift();rings[k].shift();}}
+function quality(k,at,now){const r=directedStats[k];return Math.max(.1,Math.min(1,((r.recent.filter(x=>x.ok).length+2)/(r.recent.length+2))*Math.exp(-Math.max(0,now-at)/3000)));}
+
 let referenceMode="none"; // occupied references are experimental and session-only
 let calUntil=0, calNotice='', radio=pairs.map(()=>({hits:[],attempts:0,successes:0,error:'',lastAt:null}));
 const resetRadio=()=>{radio=pairs.map(()=>({hits:[],attempts:0,successes:0,error:'',lastAt:null}));};
@@ -22,8 +30,8 @@ function radioSnapshot(){
     recent:r.hits.filter(t=>now-t<=LINK_FRESH_MS).length,lastAt:r.lastAt,error:r.error,paused:Boolean(cal&&bg[k])}));
 }
 function finishCalibration(reason){
-  cal=null;calUntil=0;calNotice=reason;rings=pairs.map(()=>[]);pf=null;
-  if(referenceMode==='empty'&&Object.keys(bg).length===6){try{localStorage.setItem(key(),JSON.stringify(bg));}catch{}}
+  cal=null;calUntil=0;calNotice=reason;clearLive();
+  if(!config?.scheduler&&referenceMode==='empty'&&Object.keys(bg).length===6){try{localStorage.setItem(key(),JSON.stringify(bg));}catch{}}
 }
 function expireCalibration(){
   if(cal&&Date.now()>=calUntil){const n=Object.keys(bg).length;
@@ -35,7 +43,7 @@ const stats = rows => {
   const mean = Array.from({length:128}, (_,i) => rows.reduce((s,r) => s+r[i],0)/rows.length);
   return [mean, mean.map((m,i) => rows.reduce((s,r) => s+(r[i]-m)**2,0)/rows.length)];
 };
-const key = () => 'ufusepf-background-dual-v1:'+JSON.stringify([geometry,config.ips]);
+const key = () => 'ufusepf-background-scheduler-v2:'+JSON.stringify([geometry,config.ips]);
 const validPoint = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 const validSamples = a => Array.isArray(a) && a.length===128 && a.every(x=>Number.isFinite(x)&&x>=0&&x<=1e6) && a.some(x=>x>0);
 const put = (id, value) => { if ($(id).textContent !== String(value)) $(id).textContent = value; };
@@ -144,6 +152,7 @@ function render(s) {
   });
   const validated=(s.radio||[]).filter(r=>!r.error&&r.recent>=LINK_TEST_SAMPLES).length;
   const seen=(s.radio||[]).filter(r=>r.successes>0).length;
+  if(config?.scheduler){put('node-radio-summary',(config.radioHealth||[]).map(x=>`Node ${x.id}: TX done ${x.tx_done}, TX timeout ${x.tx_timeout}, RX frames ${x.rx_frames}, CIR failures ${x.cir_fail}`).join('\n'));put('directed-summary',directed.map(([tx,rx],i)=>{const r=directedStats[i];return `${tx} → ${rx}: ${r.successes}/${r.attempts} · ${r.at&&Date.now()-r.at<=3000?'fresh':'waiting/stale'}`;}).join('\n'));}
   put('radio-summary',`${validated}/6 recently validated (3 captures within ${LINK_FRESH_MS/1000} s); ${seen}/6 links have received at least one valid CIR this session.`);
   put('cal-notice',cal?`Time remaining: ${Math.max(0,Math.ceil((calUntil-Date.now())/1000))} s. Failed attempts do not erase accepted samples.`:calNotice||'');
   const counts=linkIds.map((id,i)=>bg[i]?CAL_SAMPLES:Math.min(CAL_SAMPLES,s.calibration_progress?.[id]||0));
@@ -161,7 +170,7 @@ function render(s) {
 
 function controls(){
   const active=Boolean(config);ids.forEach(id=>$('ip'+id).disabled=active||connecting);
-  $('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
+  $('room-geometry').disabled=active||connecting;$('geometry-confirm').disabled=active||connecting;$('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
   put('connect-button',connecting?'Connecting…':active?'Connected':'Connect nodes');put('session-label',connecting?'Connecting':active?'Session active':'Disconnected');
   $('session-dot').className='dot'+(connecting?' pending':active?' active':'');pill($('connect-state'),connecting?'Connecting':active?'Active':'Idle',active?'good':connecting?'warn':'');
 }
@@ -195,6 +204,34 @@ async function acquire(c,k,current,deadline=Infinity){
   }
   return {error:misses?'CIR: no matching frame (404)':'CIR: polling deadline expired'};
 }
+async function acquireBatch(c,current){
+  if(!c.online.includes(0))throw Error('Node 0 coordinator offline');
+  if(!c.leaseAt||Date.now()-c.leaseAt>=1800){const a=await node(c,0,'/scan?run=1','POST');if(!a.ok)throw Error('Scan lease rejected');c.leaseAt=Date.now();}
+  const results=await Promise.all(ids.map(async(id,i)=>{if(!c.online.includes(id))return null;try{return await node(c,i,'/batch');}catch{return null;}}));
+  if(!current())return;
+  c.radioHealth=results.filter(Boolean);
+  const coordinator=results[0];if(!coordinator||!Number.isInteger(coordinator.scan_seq)||!coordinator.scanning)throw Error('Coordinator scan not running; flash scheduler firmware');
+  for(let i=0;i<4;i++){let b=results[i];if(!b)continue;if(b.id!==ids[i]||!Number.isInteger(b.boot)||!Array.isArray(b.reports))throw Error('Invalid batch / outdated firmware');if(batchBoot[i]!==undefined&&batchBoot[i]!==b.boot){bg={};cal=null;referenceMode='none';clearLive();resetBatch();resetRadio();throw Error('ESP32 restarted. Start a new background calibration.');}batchBoot[i]=b.boot;}
+  const n=coordinator.scan_seq;
+  if(scanNext!==null&&n<scanNext){bg={};cal=null;referenceMode='none';clearLive();resetBatch();resetRadio();throw Error('Radio schedule restarted. Recalibrate.');}
+  if(scanStart===null){scanStart=n;scanNext=n;return;}
+  // Count scheduled slots, not HTTP polls. Limit recovery after long browser stalls.
+  for(let q=Math.max(scanNext,n-1200);q<n;q++){const r=directedStats[q%12];r.attempts++;r.recent.push({seq:q,ok:false});if(r.recent.length>20)r.recent.shift();}
+  scanNext=n;
+  for(let i=0;i<4;i++){const b=results[i];if(!b)continue;for(const r of b.reports){
+    const k=directed.findIndex(([tx,rx])=>tx===r.tx&&rx===ids[i]);
+    if(k<0||!Number.isInteger(r.seq)||r.seq<scanStart||r.seq%12!==k||r.seq>=n+12||!Number.isFinite(r.age_ms)||r.age_ms<0||r.age_ms>OBS_MAX_MS||!validSamples(r.samples)||batchSeen[k]===r.seq)continue;
+    if(batchSeen[k]!==undefined&&r.seq<batchSeen[k])continue;batchSeen[k]=r.seq;
+    const at=Date.now()-r.age_ms;directedStats[k].successes++;directedStats[k].at=at;const attempt=directedStats[k].recent.find(x=>x.seq===r.seq);if(attempt)attempt.ok=true;
+    if(k>=6)continue; // no mixing of forward and reverse domains
+    const rr=radio[k];rr.successes++;rr.lastAt=at;rr.error='';rr.hits=rr.hits.filter(t=>Date.now()-t<=LINK_FRESH_MS).slice(-LINK_TEST_SAMPLES+1);rr.hits.push(at);
+    if(cal){if(!bg[k]&&at>=calUntil-CAL_WINDOW_MS){cal[k].push(r.samples);if(cal[k].length===CAL_SAMPLES)bg[k]=stats(cal[k]);}continue;}
+    trimRing(k,at);rings[k].push(r.samples);ringTimes[k].push(at);if(rings[k].length>RING_SAMPLES){rings[k].shift();ringTimes[k].shift();}pendingFrames[k]={samples:r.samples,at};
+    if(localCapture&&bg[k]&&rings[k].length===RING_SAMPLES&&ringTimes[k][0]>=localCapture.started)capturePending[k]={at,profiles:[r.samples,bg[k][0],stats(rings[k])[1],bg[k][1]]};
+  }}
+  if(localCapture&&Object.keys(capturePending).length===6){const fs=Object.values(capturePending),times=fs.map(f=>f.at);if(Math.max(...times)-Math.min(...times)<=OBS_MAX_MS&&Date.now()-Math.min(...times)<=OBS_MAX_MS){captureFrames.push({time_s:Date.now()/1000,truth:localCapture.truth,session:localCapture.session,split:localCapture.split,links:Array.from({length:6},(_,pair)=>({pair,profiles:capturePending[pair].profiles}))});capturePending={};put('capture-status',`${captureFrames.length} complete labelled observations`);}else for(const k of Object.keys(capturePending))if(Date.now()-capturePending[k].at>OBS_MAX_MS)delete capturePending[k];}
+  for(let k=0;k<6;k++){radio[k].attempts=directedStats[k].attempts;radio[k].successes=directedStats[k].successes;trimRing(k,Date.now());if(!radio[k].lastAt||Date.now()-radio[k].lastAt>3000)radio[k].error='No recent scheduled CIR';if(pendingFrames[k]&&Date.now()-pendingFrames[k].at>OBS_MAX_MS)delete pendingFrames[k];}
+}
 async function api(body,signal){
   const opts=body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
   opts.signal=signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000);
@@ -223,7 +260,8 @@ async function cycle(c){
   const publish=()=>{if(cal||!Object.keys(bg).length){const s=base(online,true);render({...s,status:cal?'calibrating':'uncalibrated',updatedAt:Date.now()});}};
   put('connection',online.length?`${online.length} of 4 nodes reachable · JavaScript inference backend`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
   if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
-  for(let k=0;k<pairs.length;k++){
+  if(c.scheduler){await acquireBatch(c,current);if(!current())return;publish();}
+  else for(let k=0;k<pairs.length;k++){
     if(!current())return;
     if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
     if(cal&&bg[k])continue;
@@ -256,9 +294,13 @@ async function cycle(c){
   else if(!modelInfo?.ready)s.status='weights';
   else{
     const links=[];
-    for(let k=0;k<6;k++)if(frames[k]&&bg[k]&&rings[k].length===RING_SAMPLES)links.push({pair:k,profiles:[frames[k],bg[k][0],stats(rings[k])[1],bg[k][1]]});
+    for(let k=0;k<6;k++){
+      const f=c.scheduler?pendingFrames[k]:frames[k]?{samples:frames[k],at:Date.now()}:null;
+      if(f&&bg[k]&&rings[k].length===RING_SAMPLES&&Date.now()-f.at<=OBS_MAX_MS)links.push({pair:k,profiles:[f.samples,bg[k][0],stats(rings[k])[1],bg[k][1]],...(c.scheduler?{quality:quality(k,f.at,Date.now())}:{})});
+    }
     if(links.length>=3&&new Set(links.flatMap(l=>pairs[l.pair])).size>=3){
-      const result=await api({links,pf},c.controller.signal);if(!current())return;
+      const result=await api({links,pf,...(c.scheduler?{method:$('pf-method').value,geometry}: {})},c.controller.signal);if(!current())return;
+      if(c.scheduler)for(const l of links)delete pendingFrames[l.pair];
       s={...s,...result,status:['normal','degraded'].includes(result.status)?result.status:'insufficient'};
       if(validPoint(s.position)){pf=s.pf;last=s.position;lastAt=Date.now();history.push(last);if(history.length>1000)history.shift();s.last_known=last;s.last_age_s=0;}else{s.position=null;s.uncertainty_m=null;}
       delete s.pf;
@@ -276,7 +318,7 @@ async function run(c){
   while(config===c){
     const generation=epoch;
     try{await cycle(c);}catch(e){if(config!==c||generation!==epoch)continue;markGap();render({...base(c.online||[],Boolean(c.checked)),status:'error',runtime_error:e.message,updatedAt:Date.now()});put('connection',e.message);}
-    await sleep(cal?25:120);
+    await sleep(c.scheduler?180:cal?25:120);
   }
 }
 $('connect').addEventListener('submit',async e=>{
@@ -289,13 +331,13 @@ $('connect').addEventListener('submit',async e=>{
     const m=await api();if(generation!==epoch)return;modelInfo=m;geometry=m.geometry;
     if(!geometry?.anchors||!geometry?.bounds_xy)throw Error('The inference API did not return room geometry.');
     try{localStorage.setItem('uwb-node-ips-v1',JSON.stringify(ips.map(v=>v.slice(7))));}catch{}
-    config={ips,controller:new AbortController(),online:[],checked:false};pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();
-    try{const stored=JSON.parse(localStorage.getItem(key())||'{}');if(Object.keys(stored).length===6&&pairs.every((_,i)=>Array.isArray(stored[i])&&stored[i].length===2&&stored[i].every(r=>Array.isArray(r)&&r.length===128&&r.every(v=>Number.isFinite(v)&&v>=0)))){bg=stored;referenceMode='empty';}}catch{}
+    if(!$('geometry-confirm').checked)throw Error('Confirm the measured physical node coordinates before connecting');const custom=JSON.parse($('room-geometry').value);if(!Array.isArray(custom.anchors)||custom.anchors.length!==4||!custom.anchors.every(validPoint)||!Array.isArray(custom.bounds_xy)||custom.bounds_xy.length!==2||!custom.bounds_xy.every(b=>validPoint(b)&&b[0]<b[1]))throw Error('Invalid room geometry');geometry={...custom,node_ids:ids};
+    config={ips,controller:new AbortController(),online:[],checked:false,scheduler:true};resetBatch();pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();
     connecting=false;controls();render({...base(),status:'acquiring'});put('connection','Checking devices. Grant local network access if prompted.');void run(config);
   }catch(e){if(generation!==epoch)return;connecting=false;controls();render({...base(),status:'error',runtime_error:e.message});put('connection',e.message);}
 });
 $('disconnect').addEventListener('click',()=>{
-  ++epoch;++modelRequest;connecting=false;if(config)config.controller.abort();config=null;bg={};cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();pf=null;rings=pairs.map(()=>[]);markGap();controls();render({...base(),status:'idle'});put('connection','Disconnected. Live acquisition stopped. Reconnect to start a new session.');
+  ++epoch;++modelRequest;connecting=false;localCapture=null;capturePending={};if(config){const old=config;old.controller.abort();void fetch(old.ips[0]+'/scan?run=0',{method:'POST',headers:{'X-UWB-Request':'1'},signal:AbortSignal.timeout(1200)}).catch(()=>{});}config=null;bg={};cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();pf=null;rings=pairs.map(()=>[]);markGap();controls();render({...base(),status:'idle'});put('connection','Disconnected. Live acquisition stopped. Reconnect to start a new session.');
 });
 function startCalibration(mode){
   if(!config||cal||!['empty','occupied'].includes(mode))return;
@@ -304,7 +346,7 @@ function startCalibration(mode){
   ++epoch;referenceMode=mode;cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;calNotice='';
   // Never overwrite or delete a saved empty-room reference with occupied-room data.
   if(mode==='empty'){try{localStorage.removeItem(key());}catch{}}
-  bg={};rings=pairs.map(()=>[]);pf=null;history=[];last=null;lastAt=null;render({...base(config.online,config.checked),status:'calibrating'});
+  bg={};clearLive();history=[];last=null;lastAt=null;render({...base(config.online,config.checked),status:'calibrating'});
 }
 $('cal').addEventListener('click',()=>startCalibration('empty'));
 $('cal-occupied').addEventListener('click',()=>startCalibration('occupied'));
@@ -314,6 +356,10 @@ $('finish-cal').addEventListener('click',()=>{
 });
 $('clear-history').addEventListener('click',()=>{history=[];if(validPoint(state.position))history.push(state.position);render({...state,history:history.slice()});});
 $('download').addEventListener('click',()=>{const {pf:ignored,...snapshot}=state;const url=URL.createObjectURL(new Blob([JSON.stringify({...snapshot,exportedAt:new Date().toISOString()},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='uwb-session-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+$('capture-start').addEventListener('click',()=>{try{if(localCapture)throw Error('Stop current recording first');if(!config?.scheduler||cal||Object.keys(bg).length!==6||referenceMode!=='empty')throw Error('Connect and complete all six empty-room calibrations first');const session=$('capture-session').value.trim(),split=$('capture-split').value,x=Number($('capture-x').value),y=Number($('capture-y').value);if(!session||!$('capture-x').value||!$('capture-y').value||!Number.isFinite(x)||!Number.isFinite(y)||x<geometry.bounds_xy[0][0]||x>geometry.bounds_xy[0][1]||y<geometry.bounds_xy[1][0]||y>geometry.bounds_xy[1][1])throw Error('Enter measured ground truth within room bounds');if(captureFrames.some(f=>f.session===session&&f.split!==split))throw Error('Session cannot cross dataset splits');if(captureFrames.length&&(JSON.stringify(geometry)!==JSON.stringify(captureGeometry)||JSON.stringify(bg)!==JSON.stringify(captureBackground)))throw Error('Geometry/background changed. Export current file and reload before starting another recording.');captureGeometry=JSON.parse(JSON.stringify(geometry));captureBackground=JSON.parse(JSON.stringify(bg));localCapture={session,split,truth:[x,y],started:Date.now()};capturePending={};put('capture-status','Recording fixed point. Hold position until Stop. Waiting for eight new profiles per link.');}catch(e){put('capture-status',e.message);}});
+$('capture-stop').addEventListener('click',()=>{localCapture=null;capturePending={};put('capture-status',`${captureFrames.length} complete labelled observations; stopped`);});
+$('capture-export').addEventListener('click',()=>{if(!captureFrames.length)return;localCapture=null;capturePending={};const t=captureFrames[0].time_s,payload={schema:'ufusepf-replay-v1',source:'User-labelled ESP32 passive recording',case:'local',geometry:captureGeometry,grid_ns:Array.from({length:128},(_,i)=>i*1e9/998.4e6),frames:captureFrames.map(f=>({...f,time_s:f.time_s-t}))};const url=URL.createObjectURL(new Blob([JSON.stringify(payload)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='passive_local_recording.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);put('capture-status',`Exported ${captureFrames.length} complete labelled observations`);});
+$('pf-method').addEventListener('change',()=>{pf=null;pendingFrames={};markGap();});
 $('refresh-model').addEventListener('click',()=>{if(!config&&!connecting)void refreshModel();});
 new ResizeObserver(()=>draw(state)).observe($('map'));
 // Suppress stale current positions while a slow API request is in flight.

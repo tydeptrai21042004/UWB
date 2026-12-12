@@ -27,3 +27,6 @@ Keep the repository private because credentials are embedded; unauthenticated ES
 Open Serial Monitor at 115200 baud, then reset the board. Boot prints GPIO settings, DW1000 ID (expected 0xDECA0130), OLED status, Wi-Fi SSID and dashboard. A rotating set of eight short nonblocking logs gives Wi-Fi, TX, RX, CIR, HTTP, position and system statistics approximately every 2 seconds. Counters accumulate since boot. A CIR age of -1 means no successful CIR yet. RSSI is Wi-Fi signal strength only (0 placeholder when disconnected); no UWB distance is fabricated. Position is received from browser feedback, not inferred by ESP32. Status 1=tracking, 2=degraded; 0=waiting, 3=calibrating, 4=no fresh data, 5=server error. Synthetic flag identifies synthetic weights. Without a controlling browser, zero TX/CIR is normal. `http://<node-ip>/health` is a read-only connectivity check.
 
 All four credentials are configured directly, with no password printed to Serial. Keep ZIP and repository private.
+
+## Coordinator scheduler
+See ../DEMO_MULTIMODE_UPDATE.md. Passive Node 0 schedules all twelve directed slots; /scan and /batch are the new acquisition endpoints.

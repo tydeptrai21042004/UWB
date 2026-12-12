@@ -8,7 +8,7 @@ from uwb_tracking.data import load_uwb_mat
 from uwb_tracking.experiments import run_benchmark
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--cache',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--epochs',type=int,default=50);p.add_argument('--batch-size',type=int,default=128);p.add_argument('--cases',type=int,nargs='+',default=[1,2,3]);p.add_argument('--seeds',type=int,nargs='+',default=[11,22,33]);p.add_argument('--window',type=float,default=.1);p.add_argument('--min-packets',type=int,default=5);p.add_argument('--prepare-only',action='store_true');p.add_argument('--export-js',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--cache',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--epochs',type=int,default=50);p.add_argument('--batch-size',type=int,default=128);p.add_argument('--cases',type=int,nargs='+',default=[1,2,3]);p.add_argument('--seeds',type=int,nargs='+',default=[11,22,33]);p.add_argument('--window',type=float,default=.1);p.add_argument('--min-packets',type=int,default=5);p.add_argument('--prepare-only',action='store_true');p.add_argument('--export-js',action='store_true');p.add_argument('--export-replay',action='store_true');a=p.parse_args()
     if a.epochs<1 or a.batch_size<1 or not set(a.cases)<={1,2,3}:p.error('Invalid training settings')
     a.cache=a.cache.resolve();a.output=a.output.resolve();a.output.mkdir(parents=True,exist_ok=True)
     data=a.cache/'eth_measured.mat'
@@ -27,5 +27,7 @@ def main():
         ckpt=a.output/'checkpoints'/f'case{a.cases[0]}_seed{a.seeds[0]}'
         subprocess.run([sys.executable,str(ROOT.parent/'export_js.py'),str(ckpt),'--provenance','measured','--indexing','corrected','--output',str(a.output/'web_weights')],check=True)
         print('Research weights exported; live device preprocessing compatibility must be validated before deployment.')
+    if a.export_replay:
+        subprocess.run([sys.executable,str(ROOT/'scripts/export_replay.py'),'--data',str(data),'--case',str(a.cases[0]),'--output',str(a.output/'measured_replay.json')],check=True)
 
 if __name__=='__main__':main()
