@@ -6,21 +6,21 @@ import {readFileSync} from 'node:fs';
 // Execute the actual deployed frontend in a deterministic fake browser. The
 // transport and UI are mocked; acquisition, timing and calibration are real code.
 function fixture(){
-  let now=100000, captured, requests=[], handler;
+  let now=100000, captured, requests=[], handler, writes=[], removals=[];
   const elements=new Map(), element=()=>({append(){},addEventListener(){},style:{},dataset:{},setAttribute(){},textContent:''});
   const doc={getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},createElement:element};
-  const ctx=vm.createContext({document:doc,crypto:{getRandomValues:a=>(a[0]=9,a)},Date:{now:()=>now},console:{warn(){}},AbortController,ResizeObserver:class{observe(){}},setInterval(){},localStorage:{setItem(){},removeItem(){},getItem(){return null}},capture:s=>captured=s,advance:ms=>{now+=ms},transport:async(...args)=>{requests.push(args);return handler(...args);}});
+  const ctx=vm.createContext({document:doc,crypto:{getRandomValues:a=>(a[0]=9,a)},Date:{now:()=>now},console:{warn(){}},AbortController,ResizeObserver:class{observe(){}},setInterval(){},confirm:()=>true,localStorage:{setItem(...a){writes.push(a)},removeItem(...a){removals.push(a)},getItem(){return null}},capture:s=>captured=s,advance:ms=>{now+=ms},transport:async(...args)=>{requests.push(args);return handler(...args);}});
   const run=code=>vm.runInContext(code,ctx);
   const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
   run(source.replace(/controls\(\);render\(\{\.\.\.base\(\),status:'idle'\}\);void refreshModel\(\);\s*$/,''));
   run(`render=s=>capture(s); node=(...args)=>transport(...args); api=async()=>{throw Error('Unexpected inference');};
-    config={ips:ids.map(String),controller:new AbortController(),online:ids.slice(),checked:true,healthAt:Date.now()}; modelInfo={ready:true};`);
+    geometry={anchors:[],bounds_xy:[]};config={ips:ids.map(String),controller:new AbortController(),online:ids.slice(),checked:true,healthAt:Date.now()}; modelInfo={ready:true};`);
   // Replace the real timer implementation through the sandbox setTimeout global.
   ctx.setTimeout=(resolve,ms)=>{now+=ms;resolve();};
   const samples=Array(128).fill(5);
   const ok=(_c,i,path)=>path==='/health'?{id:[0,1,2,4][i]}:path.startsWith('/cir')?{samples}:{ok:true};
   handler=ok;
-  return {run,requests,ok,samples,setHandler:f=>handler=f,step:()=>run('cycle(config)'),advance:ms=>{now+=ms},snapshot:()=>captured};
+  return {run,requests,ok,samples,writes,removals,setHandler:f=>handler=f,step:()=>run('cycle(config)'),advance:ms=>{now+=ms},snapshot:()=>captured};
 }
 const notFound=()=>Object.assign(Error('not ready'),{httpStatus:404});
 test('poll retries 404 using identical sequence and sends only one pulse',async()=>{
@@ -42,19 +42,42 @@ test('radio validation independent of calibration and health checks throttled',a
   assert.equal(f.requests.filter(a=>a[2]==='/health').length,0);
   f.advance(5001);await f.step();assert.equal(f.requests.filter(a=>a[2]==='/health').length,4);
 });
-test('isolated misses retain 29 valid samples and completed links are skipped',async()=>{
-  const f=fixture();f.run('cal=pairs.map(()=>[]);calUntil=Date.now()+120000;');
-  for(let i=0;i<29;i++)await f.step();assert.equal(f.run('cal[0].length'),29);
+test('isolated misses retain four valid samples and completed links are skipped',async()=>{
+  const f=fixture();f.run('cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;');
+  for(let i=0;i<4;i++)await f.step();assert.equal(f.run('cal[0].length'),4);
   f.setHandler((...a)=>{if(a[2].startsWith('/cir')&&a[1]===1)throw notFound();return f.ok(...a);});
-  await f.step();assert.equal(f.run('cal[0].length'),29);assert.equal(f.run('rings[0].length'),0);assert.equal(f.run('Object.keys(bg).length'),5);
+  await f.step();assert.equal(f.run('cal[0].length'),4);assert.equal(f.run('rings[0].length'),0);assert.equal(f.run('Object.keys(bg).length'),5);
   f.setHandler(f.ok);const before=f.requests.length;await f.step();
   assert.equal(f.requests.slice(before).filter(a=>a[2].startsWith('/pulse')).length,1);assert.equal(f.run('Object.keys(bg).length'),6);assert.equal(f.run('cal'),null);assert.equal(f.run('rings.every(r=>r.length===0)'),true);
 });
 test('timeout preserves completed links and clears fresh inference rings',async()=>{
-  const f=fixture();f.run('cal=pairs.map(()=>[]);calUntil=Date.now()+120000;bg[0]=stats([Array(128).fill(5)]);rings[0]=[Array(128).fill(5)];');
-  f.advance(120001);assert.equal(f.run('expireCalibration()'),true);assert.equal(f.run('cal'),null);assert.equal(f.run('Object.keys(bg).length'),1);assert.equal(f.run('rings.every(r=>!r.length)'),true);assert.match(f.run('calNotice'),/120 s: 1\/6/);
+  const f=fixture();f.run('cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;bg[0]=stats([Array(128).fill(5)]);rings[0]=[Array(128).fill(5)];');
+  f.advance(60001);assert.equal(f.run('expireCalibration()'),true);assert.equal(f.run('cal'),null);assert.equal(f.run('Object.keys(bg).length'),1);assert.equal(f.run('rings.every(r=>!r.length)'),true);assert.match(f.run('calNotice'),/60 s: 1\/6/);
 });
 test('three calibrated links permit inference only after eight fresh samples',async()=>{
   const f=fixture();f.run('for(let k of [0,1,3])bg[k]=stats([Array(128).fill(5)]);finishCalibration("partial");let calls=0;api=async body=>{calls++;return {status:"insufficient",links:[],position:null};};');
   for(let i=0;i<7;i++)await f.step();assert.equal(f.run('calls'),0);await f.step();assert.equal(f.run('calls'),1);
+});
+
+test('delayed CIR beyond old 350ms budget is retrieved with matching sequence',async()=>{
+  const f=fixture();let reads=0;
+  f.setHandler((...a)=>{if(a[2].startsWith('/cir')&&++reads<5)throw notFound();return f.ok(...a);});
+  const r=await f.run('acquire(config,0,()=>true)');assert.equal(r.samples.length,128);
+  assert.equal(f.requests.filter(a=>a[2].startsWith('/pulse')).length,1);
+  assert.equal(new Set(f.requests.slice(1).map(a=>a[2])).size,1);
+});
+test('occupied-room reference uses five genuine samples, is marked experimental and never persisted',async()=>{
+  const f=fixture();f.run('startCalibration("occupied")');assert.equal(f.run('referenceMode'),'occupied');
+  for(let i=0;i<5;i++)await f.step();assert.equal(f.run('Object.keys(bg).length'),6);assert.equal(f.run('cal'),null);
+  assert.equal(f.run('base().reference_mode'),'occupied');assert.equal(f.writes.length,0);assert.equal(f.removals.length,0);
+});
+test('empty-room reference persists only after all six links collect five samples',async()=>{
+  const f=fixture();f.run('startCalibration("empty")');for(let i=0;i<4;i++)await f.step();assert.equal(f.writes.length,0);
+  await f.step();assert.equal(f.writes.length,1);assert.equal(f.run('Object.keys(bg).length'),6);
+});
+test('all 404 responses cannot fabricate calibration or inference',async()=>{
+  const f=fixture();f.run('startCalibration("occupied")');f.setHandler((...a)=>{if(a[2].startsWith('/cir'))throw notFound();return f.ok(...a);});
+  for(let i=0;i<20&&f.run('cal!==null');i++)await f.step();
+  assert.equal(f.run('cal'),null);assert.equal(f.run('Object.keys(bg).length'),0);assert.equal(f.writes.length,0);
+  assert.match(f.run('calNotice'),/0\/6 links calibrated/);
 });

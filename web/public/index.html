@@ -7,7 +7,7 @@
   <meta name="description" content="Đồ án tốt nghiệp của Trần Trung Kiên – Hệ thống phát hiện và theo dõi người bằng radar UWB đa tĩnh">
   <title>U-FusePF | Đồ án tốt nghiệp – Trần Trung Kiên</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=64" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#overview">Skip to tracking overview</a>
@@ -62,13 +62,15 @@
       <details class="help"><summary>Connection troubleshooting</summary><p>Check that the browser and nodes share a LAN, client isolation is disabled, and the production website origin matches the firmware. Only one controlling tab should run at a time. Use a trusted private network; do not forward ESP32 ports to the Internet.</p></details>
     </section>
     <section class="panel calibration" aria-labelledby="cal-heading">
-      <div class="panel-head"><div><div class="eyebrow">STEP 02 / BACKGROUND</div><h2 id="cal-heading">Calibration</h2><p>Capture the background with the room empty. Recalibrate after firmware updates.</p></div><span id="cal-state" class="pill">Not calibrated</span></div>
+      <div class="panel-head"><div><div class="eyebrow">STEP 02 / BACKGROUND</div><h2 id="cal-heading">Calibration</h2><p>Quick background capture: five valid CIR samples per link. Empty-room capture is preferred; occupied-room reference is experimental.</p></div><span id="cal-state" class="pill">Not calibrated</span></div>
       <div class="cal-total"><strong id="progress">0 / 6 links calibrated</strong><span id="cal-count">0%</span></div><div class="meter large"><span id="cal-meter"></span></div>
       <div id="cal-links" class="cal-links"></div>
-      <div class="info-note"><p>Radio validation needs only three valid CIR captures per link. Background calibration retains 30 valid samples per link within a 120-second window. Eight consecutive fresh samples are still required for inference. Keep the room empty until calibration ends.</p></div>
+      <div class="info-note"><p>Collect five valid CIR samples per link within 60 seconds. Isolated misses do not reset progress. Eight consecutive fresh samples are still required for inference. For an occupied-room reference, keep occupants still during capture and move afterwards; stationary people may be suppressed.</p></div>
       <p id="radio-summary" class="message" aria-live="polite">Radio links not checked.</p>
+      <p id="reference-mode" class="message" role="status">No reference selected.</p>
       <p id="cal-notice" class="message" role="status"></p>
       <button id="cal" class="button primary" type="button" disabled>Start empty-room calibration</button>
+      <button id="cal-occupied" class="button secondary" type="button" disabled>Use occupied-room reference (experimental)</button>
       <button id="finish-cal" class="button secondary" type="button" hidden disabled>Finish with calibrated links (at least 3)</button>
     </section>
     <section class="panel observations" aria-labelledby="obs-heading"><div class="panel-head"><div><div class="eyebrow">SIGNAL DIAGNOSTICS</div><h2 id="obs-heading">Link observations</h2><p>Fused reflected time of flight and uncertainty scale</p></div></div><div class="table-wrap"><table><thead><tr><th scope="col">Link</th><th scope="col">ToF (ns)</th><th scope="col">Scale (ns)</th><th scope="col">Status</th></tr></thead><tbody id="observations"></tbody></table></div></section>
