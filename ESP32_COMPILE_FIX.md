@@ -1,6 +1,6 @@
 # ESP32 compilation compatibility patch
 
-Copy the contents of this archive over the repository root. Each complete esp sketch folder includes the original DW1000 source and license. Keep the repository private: original configured Wi-Fi credentials are preserved inside firmware.cpp.
+Copy the contents of this archive over the repository root. Each complete esp sketch folder includes the original DW1000 source and license. Keep the repository private: updated Wi-Fi credentials are configured inside firmware.cpp.
 
 In Arduino IDE, install the Espressif ESP32 board package, select your actual ESP32 board (ESP32 Dev Module for a compatible generic classic ESP32), and open each matching .ino from its own folder. Verify before uploading. No separate DW1000 or OLED library is required.
 
