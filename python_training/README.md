@@ -1,3 +1,7 @@
+# Deployment v6.2
+
+Use `export_js.py` to publish the three original passive U-FusePF checkpoints as `web/weights/js/model.json` and `manifest.json`. See the root README for full-stack Vercel setup. The older active scalar-range training instructions below are research/legacy, not used by v6.2.
+
 # Offline training — passive U-FusePF (v6.0)
 
 Use the original CIR/variance reference CNN training. From repository root:
@@ -47,9 +51,9 @@ The first two are distinct fixed-tag recordings from the first environment; the 
 
 ## Algorithm: two separate, explicit modes
 
-**Active (default, deployable):** `python train_active.py` uses real eWINE direct ranges and exports compact format 3 by default (format 2 via `--export-format 2`). Two scalar experts (constant offset and robust affine) are fitted on training observations. Both see the same range, not independent radio modalities. Training residuals yield distance-conditioned scale curves at quantile knots. On validation data, global priors are proportional to `1/(MAE^2 + 1e-4)` and local reliabilities to `1/scale`. Normalized products fuse expert distances, and the local scale is validation-calibrated. Total scale is `sqrt(local_scale^2 + (0.25*(d1-d2))^2)`, inflated outside training support. The live filter uses 95% Student-t(4) plus 5% broad Student-t(3), broad scale 7 ns × c = 2.098547206 m, and resamples at ESS < 60%. It retains active trilateration, 200 particles and the existing reset policy. Confidence is the mixture probability of error within 25 cm, not an NLOS classifier. `--legacy` explicitly selects the old format-1 calibration and single Student-t PF. The public prior is shared across six links; use local CSV for hardware-specific calibration. Static held-out configurations are not synchronized trajectories.
+**Active (legacy research, not deployed in v6.2):** `python train_active.py` uses real eWINE direct ranges and exports compact format 3 by default (format 2 via `--export-format 2`). Two scalar experts (constant offset and robust affine) are fitted on training observations. Both see the same range, not independent radio modalities. Training residuals yield distance-conditioned scale curves at quantile knots. On validation data, global priors are proportional to `1/(MAE^2 + 1e-4)` and local reliabilities to `1/scale`. Normalized products fuse expert distances, and the local scale is validation-calibrated. Total scale is `sqrt(local_scale^2 + (0.25*(d1-d2))^2)`, inflated outside training support. The live filter uses 95% Student-t(4) plus 5% broad Student-t(3), broad scale 7 ns × c = 2.098547206 m, and resamples at ESS < 60%. It retains active trilateration, 200 particles and the existing reset policy. Confidence is the mixture probability of error within 25 cm, not an NLOS classifier. `--legacy` explicitly selects the old format-1 calibration and single Student-t PF. The public prior is shared across six links; use local CSV for hardware-specific calibration. Static held-out configurations are not synchronized trajectories.
 
-**Original (exact source, offline research):**
+**Original (exact training source, deployed through JavaScript export):**
 
 ```sh
 python -m pip install -r reference/requirements.txt
@@ -57,7 +61,7 @@ python train_reference.py quick-run
 python train_reference.py full
 ```
 
-The supplied `simulate-python-main(3).zip` algorithm is preserved in `reference/` with the original model, training, fusion and particle-filter source, configs, converter, tests and demo MAT. The two CNNs consume actual dynamic/background CIR and variance profiles; the six-channel network estimates local reliability and uncertainty. The passive expected path is `(|x-a_i|+|x-a_j|)/c`, unlike direct active tag-anchor range `|x-a_i|`. The bundled MAT is synthetic, as the original README states. For real passive experiments convert the original MATLAB recordings using `reference/scripts/convert_original_matlab_data.py` following `reference/docs/`. This runner never writes active.json. Exact live passive CNN inference requires different acquisition and telemetry, not just retraining the existing 14-byte RNG1 messages. PyTorch is required only for reference mode.
+The supplied `simulate-python-main(3).zip` algorithm is preserved in `reference/` with the original model, training, fusion and particle-filter source, configs, converter, tests and demo MAT. The two CNNs consume actual dynamic/background CIR and variance profiles; the six-channel network estimates local reliability and uncertainty. The passive expected path is `(|x-a_i|+|x-a_j|)/c`, unlike direct active tag-anchor range `|x-a_i|`. The bundled MAT is synthetic, as the original README states. For real passive experiments convert the original MATLAB recordings using `reference/scripts/convert_original_matlab_data.py` following `reference/docs/`. This runner never writes active.json. The v6.2 firmware provides CIR acquisition and the Vercel JavaScript backend executes the original CNNs. PyTorch is required for training and export only.
 
 ## Optional local calibration
 
@@ -81,7 +85,7 @@ This rejects session leakage and invalid ranges, fits each hardware link indepen
 python -m unittest -v test_training
 ```
 
-The tests generate small temporary fixtures to exercise the parser, HTTP download/cache logic, export, split policy, local calibration, and static three-anchor evaluation. No dummy training datasets are shipped. Node.js 22.16+ also enables the Python-to-TypeScript inference test. The delivery environment had no external DNS access; the genuine CSV download and measured-data training could not be completed here. The initial `web/weights/active.json` is an explicitly labelled synthetic format-3 diagnostic model, not a measured-data model.
+The tests generate small temporary fixtures to exercise the parser, HTTP download/cache logic, export, split policy, local calibration, and static three-anchor evaluation. No dummy training datasets are shipped. Node.js 22.16+ also enables the Python-to-TypeScript inference test. The delivery environment had no external DNS access; the genuine CSV download and measured-data training could not be completed here. The previous synthetic scalar-range weight file has been removed from v6.2.
 
 
 ### v5.0 compact export

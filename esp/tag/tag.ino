@@ -3,16 +3,15 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <WiFi.h>
-#include <WiFiUdp.h>
+#include <WebServer.h>
 #include <DW1000.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #define WIFI_SSID "YOUR_WIFI"
 #define WIFI_PASSWORD "YOUR_PASSWORD"
-#define SERVER_IP "192.168.1.100"
-#define SERVER_PORT 9000
-#define NODE_PORT 9001
+#define WEB_ORIGIN "https://YOUR-PROJECT.vercel.app"
+#define DEVICE_TOKEN "CHANGE_THIS_TO_A_LONG_RANDOM_TOKEN"
 #define PIN_RST 25
 #define PIN_IRQ 34
 #define PIN_SS 27
@@ -186,13 +185,14 @@ void regIO(uint8_t reg,uint16_t sub,uint8_t *buf,size_t n,bool write){
  digitalWrite(PIN_SS,HIGH); SPI.endTransaction();
 }
 
-WiFiUDP udp; IPAddress serverIP; bool bound=false, transmitting=false;
+WebServer http(80); bool transmitting=false,httpStarted=false;
 volatile bool gotRx=false,gotTx=false,gotErr=false;
 void rxISR(){gotRx=true;} void txISR(){gotTx=true;} void errISR(){gotErr=true;}
 struct __attribute__((packed)) Frame {uint16_t magic; uint8_t src,dst; uint32_t seq;};
 struct __attribute__((packed)) Report {char magic[4]; uint32_t seq; uint8_t tx,rx; uint16_t count; float magnitude[128];};
 static_assert(sizeof(Report)==524,"CIR1 layout");
-static uint32_t helloAt=0,txAt=0; static Feedback lastFeedback={}; static bool haveFeedback=false;
+static uint32_t txAt=0; static Feedback lastFeedback={}; static bool haveFeedback=false;
+static Report latest; static bool haveCIR=false; static uint32_t cirAt=0;
 static bool known(unsigned id){return id==0||id==1||id==2||id==4;}
 void listen(){DW1000.newReceive();DW1000.setDefaults();DW1000.receivePermanently(false);DW1000.startReceive();}
 void sendFrame(uint32_t seq,uint8_t dst){Frame f={0x5543,NODE_ID,dst,seq}; transmitting=true;txAt=millis();gotTx=false;gotRx=false;DW1000.newTransmit();DW1000.setDefaults();DW1000.setData((byte*)&f,sizeof(f));DW1000.startTransmit();}
@@ -205,27 +205,27 @@ bool readCIR(Report& r){
  float amp[129];for(unsigned k=0;k<129;k++){unsigned o=1+4*k;int16_t re=(int16_t)(buf[o]|((uint16_t)buf[o+1]<<8));int16_t im=(int16_t)(buf[o+2]|((uint16_t)buf[o+3]<<8));amp[k]=hypotf((float)re,(float)im);}
  float peak=0;for(unsigned k=0;k<128;k++){r.magnitude[k]=(1-frac)*amp[k]+frac*amp[k+1];peak=fmaxf(peak,r.magnitude[k]);}return peak>0;
 }
+void cors(){http.sendHeader("Access-Control-Allow-Origin",http.header("Origin"));http.sendHeader("Vary","Origin");http.sendHeader("Access-Control-Allow-Methods","GET, POST, OPTIONS");http.sendHeader("Access-Control-Allow-Headers","Authorization, Content-Type");http.sendHeader("Access-Control-Allow-Private-Network","true");http.sendHeader("Access-Control-Max-Age","600");http.sendHeader("Cache-Control","no-store");}
+bool authorized(){String origin=http.header("Origin");if(origin!=WEB_ORIGIN && origin!="http://localhost:8000"){http.send(403,"text/plain","Origin rejected");return false;}cors();if(http.method()==HTTP_OPTIONS){http.send(204);return false;}if(String(DEVICE_TOKEN).startsWith("CHANGE_THIS")||http.header("Authorization")!=String("Bearer ")+DEVICE_TOKEN){http.send(401,"text/plain","Device token required");return false;}return true;}
+void configureHTTP(){const char* headers[]={"Origin","Authorization","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
+ http.on("/health",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"id\":")+NODE_ID+"}");});
+ http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){http.send(400,"text/plain","Invalid pulse");return;}sendFrame(seq,dst);http.send(200,"application/json","{\"ok\":true}");});
+ http.on("/cir",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}if(!haveCIR||millis()-cirAt>1500||http.arg("seq")!=String(latest.seq)||http.arg("tx")!=String(latest.tx)){http.send(404,"text/plain","No fresh matching CIR");return;}String out="{\"samples\":[";out.reserve(2200);for(int k=0;k<128;k++){if(k)out+=',';out+=String(latest.magnitude[k],5);}out+="]}";http.send(200,"application/json",out);});
+ http.on("/feedback",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}Feedback f;String cmd=http.arg("cmd");if(!parseFeedback(cmd.c_str(),f)||!newerFeedback(f,lastFeedback,haveFeedback)){http.send(400);return;}f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);http.send(200,"application/json","{\"ok\":true}");});}
 void setup(){
  Serial.begin(115200);SPI.begin();DW1000.begin(PIN_IRQ,PIN_RST);DW1000.select(PIN_SS);DW1000.newConfiguration();DW1000.setDefaults();DW1000.setDeviceAddress(NODE_ID+1);DW1000.setNetworkId(10);DW1000.enableMode(DW1000.MODE_LONGDATA_FAST_ACCURACY);DW1000.setFrameFilter(false);DW1000.commitConfiguration();DW1000.setAntennaDelay(ANTENNA_DELAY);
  DW1000.attachReceivedHandler(rxISR);DW1000.attachSentHandler(txISR);DW1000.attachReceiveFailedHandler(errISR);DW1000.attachReceiveTimeoutHandler(errISR);DW1000.attachErrorHandler(errISR);listen();
- WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.setSleep(false);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);serverIP.fromString(SERVER_IP);
+ WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.setSleep(false);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configureHTTP();
  displayQueue=xQueueCreate(1,sizeof(Feedback));if(displayQueue&&xTaskCreatePinnedToCore(oledTask,"oled",4096,nullptr,1,nullptr,0)!=pdPASS){vQueueDelete(displayQueue);displayQueue=nullptr;}
 }
 void loop(){
  if(gotTx){gotTx=false;transmitting=false;listen();}
  if(gotRx){gotRx=false;Frame f;Report r;bool valid=false;
   if(DW1000.getDataLength()==sizeof(f)){DW1000.getData((byte*)&f,sizeof(f));if(f.magic==0x5543&&f.dst==NODE_ID&&known(f.src)&&f.src!=NODE_ID){memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=readCIR(r);}}
-  listen();if(valid&&bound&&WiFi.status()==WL_CONNECTED){udp.beginPacket(serverIP,SERVER_PORT);udp.write((uint8_t*)&r,sizeof(r));udp.endPacket();}
+  listen();if(valid){latest=r;haveCIR=true;cirAt=millis();}
  }
  if(gotErr){gotErr=false;if(!transmitting)listen();}
  if(transmitting&&millis()-txAt>50){transmitting=false;listen();}
- if(WiFi.status()!=WL_CONNECTED){if(bound){udp.stop();bound=false;}}
- else {if(!bound){bound=udp.begin(NODE_PORT)!=0;helloAt=millis()-500;}
-  if(bound&&millis()-helloAt>=500){helloAt=millis();udp.beginPacket(serverIP,SERVER_PORT);udp.printf("HELLO,%d",NODE_ID);udp.endPacket();}
-  if(bound){int len=udp.parsePacket();if(len>0){IPAddress sender=udp.remoteIP();uint16_t port=udp.remotePort();char cmd[192];int n=udp.read(cmd,sizeof(cmd)-1);while(udp.available())udp.read();if(n==len&&n>0&&sender==serverIP&&port==SERVER_PORT){cmd[n]=0;unsigned long seq;unsigned dst;int end=0;Feedback f;
-    if(cmd[0]=='S'&&parseFeedback(cmd,f)&&newerFeedback(f,lastFeedback,haveFeedback)){f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);}
-    else if(!transmitting&&sscanf(cmd,"P,%lu,%u%n",&seq,&dst,&end)==2&&cmd[end]==0&&known(dst)&&dst!=NODE_ID){sendFrame(seq,dst);}
-  }}}
- }
+ if(WiFi.status()==WL_CONNECTED){if(!httpStarted){http.begin();httpStarted=true;Serial.println(WiFi.localIP());}http.handleClient();}else if(httpStarted){http.stop();httpStarted=false;}
  delay(1);
 }

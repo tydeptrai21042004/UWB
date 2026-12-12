@@ -1,4 +1,4 @@
-"""Validate and publish one U-FusePF training run for the local web gateway."""
+"""Validate original U-FusePF checkpoints before JavaScript export."""
 import argparse
 import hashlib
 import json
@@ -10,7 +10,6 @@ import tempfile
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'web'))
 from passive_model import PassiveModel, FILES
 
 
@@ -50,6 +49,6 @@ if __name__ == '__main__':
     p.add_argument('--provenance', choices=['synthetic', 'measured'], required=True)
     p.add_argument('--indexing', choices=['corrected', 'repository'])
     p.add_argument('--min-scale-fraction', type=float)
-    p.add_argument('--output', type=Path, default=ROOT / 'web/weights/passive')
+    p.add_argument('--output', type=Path, default=ROOT / 'python_training/results/validated_checkpoints')
     a = p.parse_args()
     print(publish(a.checkpoint_dir, a.output, a.provenance, a.indexing, a.min_scale_fraction))
