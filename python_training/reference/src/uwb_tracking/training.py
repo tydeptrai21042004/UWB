@@ -204,6 +204,8 @@ def train_one(
             else:
                 # MATLAB regressionLayer optimizes mean squared error.
                 loss = torch.nn.functional.mse_loss(out["mean_index"], yb)
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"Nonfinite training loss: {name}")
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
             optimizer.step()
@@ -357,17 +359,20 @@ def train_models_for_case(
     else:
         raise ValueError("paper_validation_mode must be 'time' or 'sample'")
 
-    augmented_obs = augment_training_observations(
-        data,
-        train_core,
-        seed + 7000,
-        probability=cfg.model.augmentation_probability,
-    )
-    augmented = prepare_inputs(data, augmented_obs, cfg.model.input_length)
-    fusion_x = np.concatenate([clean_train.fusion, clean_train.fusion, augmented.fusion], axis=0)
-    fusion_y = np.concatenate(
-        [clean_train.target_fraction, clean_train.target_fraction, augmented.target_fraction], axis=0
-    )
+    if cfg.model.augmentation_probability == 0:
+        fusion_x, fusion_y = clean_train.fusion, clean_train.target_fraction
+    else:
+        augmented_obs = augment_training_observations(
+            data,
+            train_core,
+            seed + 7000,
+            probability=cfg.model.augmentation_probability,
+        )
+        augmented = prepare_inputs(data, augmented_obs, cfg.model.input_length)
+        fusion_x = np.concatenate([clean_train.fusion, clean_train.fusion, augmented.fusion], axis=0)
+        fusion_y = np.concatenate(
+            [clean_train.target_fraction, clean_train.target_fraction, augmented.target_fraction], axis=0
+        )
     out = Path(checkpoint_dir)
 
     cir_mean = torch.from_numpy(paper_cir_train.mean(axis=0, keepdims=True))

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from .config import ExperimentConfig
+from .classical_eth import evaluate_classical, NAME as CLASSICAL_NAME
 from .data import UWBData, get_case_split, load_uwb_mat, prepare_inputs
 from .metrics import tof_metrics, tracking_metrics, uncertainty_metrics
 from .plotting import plot_cdf, plot_summary, plot_trajectory
@@ -222,6 +223,14 @@ def evaluate_scenario(
         trajectories[method] = trajectory
         tracking_errors[method] = 100.0 * np.linalg.norm(trajectory - obs.true_xy, axis=1)
 
+    if data.description.startswith("ETH Zurich measured") and scenario == "los":
+        row, trajectory = evaluate_classical(data, obs, case_id, seed, scenario, cfg)
+        rows.append(row)
+        trajectories[CLASSICAL_NAME] = trajectory
+        tracking_errors[CLASSICAL_NAME] = 100.0 * np.linalg.norm(trajectory - obs.true_xy, axis=1)
+        for row in rows:
+            row.setdefault("tof_detection_coverage", 1.0)
+            row["scenario"] = "measured"
     if make_plots:
         ensure_dir(output_dir)
         plot_trajectory(obs.true_xy, trajectories, output_dir / f"trajectory_case{case_id}_{scenario}_seed{seed}.png")
@@ -240,6 +249,8 @@ def aggregate_results(results: pd.DataFrame) -> pd.DataFrame:
         "confidence_ece",
         "corruption_auroc",
     ]
+    if "tof_detection_coverage" in results.columns:
+        metric_columns.append("tof_detection_coverage")
     summary_rows: list[dict[str, float | str]] = []
     for (method, scenario), group in results.groupby(["method", "scenario"]):
         row: dict[str, float | str] = {"method": method, "scenario": scenario, "n_runs": float(len(group))}
@@ -272,6 +283,7 @@ def paired_statistical_tests(results: pd.DataFrame) -> pd.DataFrame:
             "Official Variance-CNN + repository PF",
             "Official CIR-CNN + stabilized equal PF",
             "Official Variance-CNN + stabilized equal PF",
+            CLASSICAL_NAME,
         ):
             if baseline not in pivot or proposed_name not in pivot:
                 continue
@@ -303,6 +315,11 @@ def run_benchmark(
     include_proposed: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     data = load_uwb_mat(cfg.data_path)
+    if data.description.startswith("ETH Zurich measured"):
+        if cfg.scenarios != ["los"] or cfg.model.augmentation_probability != 0:
+            raise ValueError("ETH benchmark requires unmodified measured observations and no synthetic augmentation")
+        # All bounds derived from fixed anchor locations, never held-out labels.
+        cfg.particle_filter.bounds_xy = np.column_stack([data.anchors.min(0)-1.,data.anchors.max(0)+1.]).tolist()
     output = ensure_dir(cfg.output_dir)
     save_json(output / "resolved_config.json", cfg.to_dict())
     all_rows: list[dict[str, float | int | str]] = []
