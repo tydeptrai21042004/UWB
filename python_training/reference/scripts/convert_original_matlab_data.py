@@ -46,8 +46,11 @@ class MatInputs:
 
 
 def variance_names(prefix, link):
-    return [f"{prefix}_re_{kind}{link}" for kind in
-            ("VAR", "CIRVar", "CIR_VAR", "Variance", "CIRVariance", "CIR_Variance", "CIR_Var", "Var_CIR")]
+    # The official measured MAT files use Dyn_var_CIRxx / Bg_var_CIRxx.
+    return [f"{prefix}_var_CIR{link}"] + [
+        f"{prefix}_re_{kind}{link}" for kind in
+        ("VAR", "Var", "CIRVar", "CIR_VAR", "Variance", "CIRVariance", "CIR_Variance", "CIR_Var", "Var_CIR")
+    ]
 
 
 def rows(values, n, label):
