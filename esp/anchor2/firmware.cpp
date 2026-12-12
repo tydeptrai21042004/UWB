@@ -1,0 +1,245 @@
+// Passive multistatic UWB: all four nodes stay fixed. No Internet or cloud.
+#define NODE_ID 2
+#include "Arduino.h"
+#include "SPI.h"
+#include "WiFi.h"
+#include "WebServer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#define WIFI_SSID "P412"
+#define WIFI_PASSWORD "987654321"
+#define WEB_ORIGIN "https://uwb-phi.vercel.app"
+#define PIN_RST 25
+#define PIN_IRQ 34
+#define PIN_SS 27
+#define OLED_SDA 21
+#define OLED_SCL 22
+#define ANTENNA_DELAY 16384
+#include <stdint.h>
+#include <stdio.h>
+#include <math.h>
+#include <string.h>
+#include "Wire.h"
+#include <initializer_list>
+#include "src/DW1000/DW1000.h"
+struct Feedback {
+ uint32_t session,seq,receivedMs;
+ unsigned mode,frame,status,synthetic,links;
+ float x,y,confidence,uncertainty;
+};
+static inline bool parseFeedback(const char* text, Feedback& out);
+static inline bool parseFeedback(const char* text, Feedback& out) {
+ Feedback f={}; unsigned version=0; unsigned long session=0,seq=0; int end=0;
+ if(sscanf(text,"S,%u,%lu,%lu,%u,%u,%u,%u,%f,%f,%f,%u,%f%n",&version,&session,&seq,&f.mode,&f.frame,&f.status,&f.synthetic,&f.x,&f.y,&f.confidence,&f.links,&f.uncertainty,&end)!=12 || text[end]!='\0') return false;
+ if(version!=1 || !session || session>0xffffffffUL || seq>0xffffffffUL || f.mode!=1 || f.frame>1 || f.status>5 || f.synthetic>1 || f.links>6) return false;
+ if(!isfinite(f.x)||!isfinite(f.y)||!isfinite(f.confidence)||!isfinite(f.uncertainty)||fabsf(f.x)>10000||fabsf(f.y)>10000||f.confidence < -1||f.confidence>1||f.uncertainty < -1||f.uncertainty>10000) return false;
+ f.session=(uint32_t)session; f.seq=(uint32_t)seq; out=f; return true;
+}
+static inline bool newerFeedback(const Feedback& incoming,const Feedback& previous,bool have);
+static inline bool newerFeedback(const Feedback& incoming,const Feedback& previous,bool have) {
+ return !have || incoming.session!=previous.session || (int32_t)(incoming.seq-previous.seq)>0;
+}
+static inline bool freshFeedback(const Feedback& f,uint32_t now,bool have);
+static inline bool freshFeedback(const Feedback& f,uint32_t now,bool have) {
+ return have && (uint32_t)(now-f.receivedMs)<2500;
+}
+
+// ---------- OLED ----------
+#define OLED_W 128
+#define OLED_PAGES 8
+static uint8_t oledAddr = 0;
+static uint8_t fb[OLED_W * OLED_PAGES];
+
+struct Glyph { char ch; uint8_t col[5]; };
+static const Glyph FONT[] = {
+ {' ',{0,0,0,0,0}}, {'A',{0x7E,0x11,0x11,0x11,0x7E}},
+ {'B',{0x7F,0x49,0x49,0x49,0x36}}, {'C',{0x3E,0x41,0x41,0x41,0x22}},
+ {'D',{0x7F,0x41,0x41,0x22,0x1C}}, {'E',{0x7F,0x49,0x49,0x49,0x41}},
+ {'F',{0x7F,0x09,0x09,0x09,0x01}}, {'G',{0x3E,0x41,0x49,0x49,0x7A}},
+ {'H',{0x7F,0x08,0x08,0x08,0x7F}}, {'I',{0x00,0x41,0x7F,0x41,0x00}},
+ {'J',{0x20,0x40,0x41,0x3F,0x01}}, {'K',{0x7F,0x08,0x14,0x22,0x41}},
+ {'L',{0x7F,0x40,0x40,0x40,0x40}}, {'M',{0x7F,0x02,0x0C,0x02,0x7F}},
+ {'N',{0x7F,0x04,0x08,0x10,0x7F}}, {'O',{0x3E,0x41,0x41,0x41,0x3E}},
+ {'P',{0x7F,0x09,0x09,0x09,0x06}}, {'Q',{0x3E,0x41,0x51,0x21,0x5E}},
+ {'R',{0x7F,0x09,0x19,0x29,0x46}}, {'S',{0x46,0x49,0x49,0x49,0x31}},
+ {'T',{0x01,0x01,0x7F,0x01,0x01}}, {'U',{0x3F,0x40,0x40,0x40,0x3F}},
+ {'V',{0x1F,0x20,0x40,0x20,0x1F}}, {'W',{0x3F,0x40,0x38,0x40,0x3F}},
+ {'X',{0x63,0x14,0x08,0x14,0x63}}, {'Y',{0x03,0x04,0x78,0x04,0x03}},
+ {'Z',{0x61,0x51,0x49,0x45,0x43}},
+ {'0',{0x3E,0x45,0x49,0x51,0x3E}}, {'1',{0x00,0x21,0x7F,0x40,0x00}},
+ {'2',{0x62,0x51,0x49,0x49,0x46}}, {'3',{0x22,0x41,0x49,0x49,0x36}},
+ {'4',{0x18,0x14,0x12,0x7F,0x10}}, {'5',{0x2F,0x49,0x49,0x49,0x31}},
+ {'6',{0x3E,0x49,0x49,0x49,0x32}}, {'7',{0x01,0x71,0x09,0x05,0x03}},
+ {'8',{0x36,0x49,0x49,0x49,0x36}}, {'9',{0x26,0x49,0x49,0x49,0x3E}},
+ {'%',{0x63,0x13,0x08,0x64,0x63}}, {'/',{0x40,0x30,0x08,0x06,0x01}}, {':',{0x00,0x36,0x36,0x00,0x00}}, {'-',{0x08,0x08,0x08,0x08,0x08}},
+ {'.',{0x00,0x60,0x60,0x00,0x00}}, {'*',{0x14,0x08,0x3E,0x08,0x14}},
+};
+
+static bool oledCmd(uint8_t c) {
+  if (!oledAddr) return false;
+  Wire.beginTransmission(oledAddr);
+  Wire.write((uint8_t)0x00);
+  Wire.write(c);
+  return Wire.endTransmission() == 0;
+}
+
+static bool oledBegin() {
+  Wire.begin(OLED_SDA, OLED_SCL, 400000);
+  Wire.setTimeOut(8);
+  for (uint8_t a : {0x3C, 0x3D}) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) { oledAddr = a; break; }
+  }
+  if (!oledAddr) return false;
+  static const uint8_t INIT[] = {
+    0xAE,0xD5,0x80,0xA8,0x3F,0xD3,0x00,0x40,0x8D,0x14,0x20,0x02,
+    0xA1,0xC8,0xDA,0x12,0x81,0x7F,0xD9,0xF1,0xDB,0x40,0xA4,0xA6,0x2E,0xAF
+  };
+  for (uint8_t b : INIT) if (!oledCmd(b)) return false;
+  return true;
+}
+
+static const uint8_t* glyphOf(char ch) {
+  if (ch >= 'a' && ch <= 'z') ch -= 32;
+  for (const Glyph& g : FONT) if (g.ch == ch) return g.col;
+  return FONT[0].col;
+}
+
+static void oledText(uint8_t page, uint8_t x0, const char* s) {
+  if (page >= OLED_PAGES) return;
+  for (uint8_t x = x0; *s && x <= OLED_W - 6; ++s, x += 6) {
+    const uint8_t* g = glyphOf(*s);
+    for (uint8_t c = 0; c < 5; ++c) fb[page * OLED_W + x + c] = g[c];
+    fb[page * OLED_W + x + 5] = 0;
+  }
+}
+
+// draw text at double size
+static void oledBig(uint8_t page, uint8_t x0, const char* s) {
+  if (page + 1 >= OLED_PAGES) return;
+  for (uint8_t x = x0; *s && x + 11 < OLED_W; ++s, x += 12) {
+    const uint8_t* g = glyphOf(*s);
+    for (uint8_t c = 0; c < 5; ++c) {
+      uint16_t wide = 0;
+      for (uint8_t b = 0; b < 8; ++b) if (g[c] & (1 << b)) wide |= (uint16_t)3 << (b * 2);
+      for (uint8_t d = 0; d < 2; ++d) {
+        fb[page * OLED_W + x + c * 2 + d] = (uint8_t)wide;
+        fb[(page + 1) * OLED_W + x + c * 2 + d] = (uint8_t)(wide >> 8);
+      }
+    }
+  }
+}
+
+static void oledFlush() {
+  if (!oledAddr) return;
+  for (uint8_t p = 0; p < OLED_PAGES; ++p) {
+    if (!oledCmd(0xB0 | p) || !oledCmd(0x00) || !oledCmd(0x10)) return;
+    for (uint8_t col = 0; col < OLED_W; col += 16) {
+      Wire.beginTransmission(oledAddr);
+      Wire.write((uint8_t)0x40);
+      for (uint8_t i = 0; i < 16; ++i) Wire.write(fb[p * OLED_W + col + i]);
+      if (Wire.endTransmission() != 0) return;
+    }
+  }
+}
+
+static uint8_t centerBig(const char* s) {
+  const uint16_t w = (uint16_t)strlen(s) * 12;
+  return (w >= OLED_W) ? 0 : (uint8_t)((OLED_W - w) / 2);
+}
+
+
+// Only the display task owns Wire and the framebuffer. No OLED I/O in radio callbacks.
+static QueueHandle_t displayQueue=nullptr;
+static void oledTask(void*) {
+ if(!oledBegin()){Serial.println("OLED unavailable; ranging continues");vTaskDelete(nullptr);return;}
+ Feedback f={}; bool have=false; bool blink=false; char line[32];
+ for(;;){
+  Feedback next; if(xQueueReceive(displayQueue,&next,0)==pdTRUE){f=next;have=true;}
+  memset(fb,0,sizeof(fb));
+  snprintf(line,sizeof(line),"%s %d %s","NODE",NODE_ID,WiFi.status()==WL_CONNECTED?"WIFI":"OFFLINE");oledText(0,0,line);blink=!blink;if(blink)oledText(0,122,"*");
+  if(WiFi.status()!=WL_CONNECTED){oledText(2,0,"CONNECTING WIFI");}
+  else if(!(freshFeedback(f,millis(),have))){oledText(2,0,have?"SERVER TIMEOUT":"WAIT SERVER");oledText(4,0,"NO LIVE POSITION");String ip=WiFi.localIP().toString();oledText(6,0,ip.c_str());}
+  else {
+   snprintf(line,sizeof(line),"%s %s",f.mode==1?"PASSIVE":"ACTIVE",f.frame?"RELATIVE":"ROOM");oledText(1,0,line);
+   if(f.synthetic)oledText(2,0,"SYNTHETIC WEIGHTS");else if(f.mode==2)oledText(2,0,"TRAINED RANGE MODEL");else oledText(2,0,"MODEL INFERENCE");
+   if(f.status==1 || f.status==2){
+    snprintf(line,sizeof(line),"X:%.2f M",f.x);oledText(3,0,line);
+    snprintf(line,sizeof(line),"Y:%.2f M",f.y);oledText(4,0,line);
+    if(f.confidence>=0)snprintf(line,sizeof(line),"Q:%d%% LINKS:%u/6",(int)roundf(f.confidence*100),f.links);else snprintf(line,sizeof(line),"LINKS:%u/6",f.links);oledText(5,0,line);
+    if(f.uncertainty>=0){snprintf(line,sizeof(line),"UNC:%.2f M",f.uncertainty);oledText(6,0,line);}
+    oledText(7,0,f.status==2?"DEGRADED":"TRACKING");
+   }else {const char* names[]={"WAIT DATA","TRACKING","DEGRADED","CALIBRATING","NO FRESH DATA","SERVER ERROR"};oledText(4,0,names[f.status]);oledText(6,0,"NO LIVE POSITION");}
+  }
+  oledFlush();vTaskDelay(pdMS_TO_TICKS(250));
+ }
+}
+
+void regIO(uint8_t reg,uint16_t sub,uint8_t *buf,size_t n,bool write){
+ SPI.beginTransaction(SPISettings(2000000,MSBFIRST,SPI_MODE0)); digitalWrite(PIN_SS,LOW);
+ SPI.transfer(reg | (write?0x80:0) | (sub?0x40:0));
+ if(sub){SPI.transfer((sub&127)|(sub>127?0x80:0)); if(sub>127)SPI.transfer(sub>>7);}
+ for(size_t i=0;i<n;i++){uint8_t v=SPI.transfer(write?buf[i]:0); if(!write)buf[i]=v;}
+ digitalWrite(PIN_SS,HIGH); SPI.endTransaction();
+}
+
+WebServer http(80); bool transmitting=false,httpStarted=false;
+volatile bool gotRx=false,gotTx=false,gotErr=false;
+void rxISR(){gotRx=true;} void txISR(){gotTx=true;} void errISR(){gotErr=true;}
+struct __attribute__((packed)) Frame {uint16_t magic; uint8_t src,dst; uint32_t seq;};
+struct __attribute__((packed)) Report {char magic[4]; uint32_t seq; uint8_t tx,rx; uint16_t count; float magnitude[128];};
+static_assert(sizeof(Report)==524,"CIR1 layout");
+bool readCIR(Report& r);
+static uint32_t txAt=0; static Feedback lastFeedback={}; static bool haveFeedback=false;
+static Report latest; static bool haveCIR=false; static uint32_t cirAt=0;
+static bool known(unsigned id){return id==0||id==1||id==2||id==4;}
+void listen(){DW1000.newReceive();DW1000.setDefaults();DW1000.receivePermanently(false);DW1000.startReceive();}
+void sendFrame(uint32_t seq,uint8_t dst){Frame f={0x5543,NODE_ID,dst,seq}; transmitting=true;txAt=millis();gotTx=false;gotRx=false;DW1000.newTransmit();DW1000.setDefaults();DW1000.setData((byte*)&f,sizeof(f));DW1000.startTransmit();}
+// Read accumulator immediately after reception, before rearming RX.
+// RX_TIME FP_INDEX is Q10.6. ACC_MEM starts with a dummy byte, then signed I/Q pairs.
+bool readCIR(Report& r){
+ uint8_t idx[2];regIO(0x15,5,idx,2,false);uint16_t raw=idx[0]|((uint16_t)idx[1]<<8);unsigned first=raw>>6;float frac=(raw&63)/64.0f;
+ if(first==0||first+128>=992)return false;
+ uint8_t old[2],clk[2],buf[1+129*4];regIO(0x36,0,old,2,false);clk[0]=(old[0]&~0x0c)|0x48;clk[1]=old[1]|0x80;regIO(0x36,0,clk,2,true);regIO(0x25,first*4,buf,sizeof(buf),false);regIO(0x36,0,old,2,true);
+ float amp[129];for(unsigned k=0;k<129;k++){unsigned o=1+4*k;int16_t re=(int16_t)(buf[o]|((uint16_t)buf[o+1]<<8));int16_t im=(int16_t)(buf[o+2]|((uint16_t)buf[o+3]<<8));amp[k]=hypotf((float)re,(float)im);}
+ float peak=0;for(unsigned k=0;k<128;k++){r.magnitude[k]=(1-frac)*amp[k]+frac*amp[k+1];peak=fmaxf(peak,r.magnitude[k]);}return peak>0;
+}
+// Browser-origin restrictions are not authentication. Trusted LAN only.
+void cors(){http.sendHeader("Access-Control-Allow-Origin",http.header("Origin"));http.sendHeader("Vary","Origin");http.sendHeader("Access-Control-Allow-Methods","GET, POST, OPTIONS");http.sendHeader("Access-Control-Allow-Headers","Content-Type, X-UWB-Request");http.sendHeader("Access-Control-Allow-Private-Network","true");http.sendHeader("Access-Control-Max-Age","600");http.sendHeader("Cache-Control","no-store");}
+bool authorized(){
+ String origin=http.header("Origin");
+ // Direct navigation to /health is read-only and useful for finding a board.
+ if(origin.length()==0 && http.method()==HTTP_GET && http.uri()=="/health"){http.sendHeader("Cache-Control","no-store");return true;}
+ if(origin!=WEB_ORIGIN && origin!="http://localhost:8000" && origin!="http://127.0.0.1:8000"){http.send(403,"text/plain","Origin rejected");return false;}
+ cors();
+ if(http.method()==HTTP_OPTIONS){http.send(204);return false;}
+ // Non-secret header forces CORS preflight for writes; no device token needed.
+ if(http.method()==HTTP_POST && http.header("X-UWB-Request")!="1"){http.send(403,"text/plain","Missing UWB request header");return false;}
+ return true;
+}
+void configureHTTP(){const char* headers[]={"Origin","X-UWB-Request","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
+ http.on("/health",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"id\":")+NODE_ID+"}");});
+ http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){http.send(400,"text/plain","Invalid pulse");return;}sendFrame(seq,dst);http.send(200,"application/json","{\"ok\":true}");});
+ http.on("/cir",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}if(!haveCIR||millis()-cirAt>1500||http.arg("seq")!=String(latest.seq)||http.arg("tx")!=String(latest.tx)){http.send(404,"text/plain","No fresh matching CIR");return;}String out="{\"samples\":[";out.reserve(2200);for(int k=0;k<128;k++){if(k)out+=',';out+=String(latest.magnitude[k],5);}out+="]}";http.send(200,"application/json",out);});
+ http.on("/feedback",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}Feedback f;String cmd=http.arg("cmd");if(!parseFeedback(cmd.c_str(),f)||!newerFeedback(f,lastFeedback,haveFeedback)){http.send(400);return;}f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);http.send(200,"application/json","{\"ok\":true}");});}
+void setup(){
+ Serial.begin(115200);SPI.begin();DW1000.begin(PIN_IRQ,PIN_RST,false);DW1000.select(PIN_SS);DW1000.newConfiguration();DW1000.setDefaults();DW1000.setDeviceAddress(NODE_ID+1);DW1000.setNetworkId(10);DW1000.enableMode(DW1000.MODE_LONGDATA_FAST_ACCURACY);DW1000.setChannel(DW1000.CHANNEL_5);DW1000.setReceiverAutoReenable(false);DW1000.interruptOnReceiveTimeout(true);DW1000.setFrameFilter(false);DW1000.commitConfiguration();DW1000.setAntennaDelay(ANTENNA_DELAY);
+ char chip[80];DW1000.getPrintableDeviceIdentifier(chip);Serial.print("DW1000: ");Serial.println(chip);
+ DW1000.attachReceivedHandler(rxISR);DW1000.attachSentHandler(txISR);DW1000.attachReceiveFailedHandler(errISR);DW1000.attachReceiveTimeoutHandler(errISR);DW1000.attachErrorHandler(errISR);listen();
+ WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.setSleep(false);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configureHTTP();
+ displayQueue=xQueueCreate(1,sizeof(Feedback));if(displayQueue&&xTaskCreatePinnedToCore(oledTask,"oled",4096,nullptr,1,nullptr,0)!=pdPASS){vQueueDelete(displayQueue);displayQueue=nullptr;}
+}
+void loop(){
+ // Service the DW1000 IRQ in task context; all SPI stays on this task.
+ DW1000.pollInterrupt();
+ if(gotTx){gotTx=false;transmitting=false;listen();}
+ if(gotRx){gotRx=false;Frame f;Report r;bool valid=false;
+  if(DW1000.getDataLength()==sizeof(f)){DW1000.getData((byte*)&f,sizeof(f));if(f.magic==0x5543&&f.dst==NODE_ID&&known(f.src)&&f.src!=NODE_ID){memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=readCIR(r);}}
+  listen();if(valid){latest=r;haveCIR=true;cirAt=millis();}
+ }
+ if(gotErr){gotErr=false;if(!transmitting)listen();}
+ if(transmitting&&millis()-txAt>50){transmitting=false;listen();}
+ if(WiFi.status()==WL_CONNECTED){if(!httpStarted){http.begin();httpStarted=true;Serial.print("Node ");Serial.print(NODE_ID);Serial.print(" IP: ");Serial.println(WiFi.localIP());}http.handleClient();}else if(httpStarted){http.stop();httpStarted=false;}
+ delay(1);
+}

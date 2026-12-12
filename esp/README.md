@@ -1,6 +1,6 @@
 # Four fixed ESP32–DW1000 sensing nodes
 
-The four complete sketch folders contain the DW1000 0.9.0 source and Apache-2.0 license. No library downloader, Library Manager installation or Wi-Fi header is needed. The ESP32 board package from Espressif Systems is still required; it supplies Arduino, SPI, Wire, WiFi, WebServer and FreeRTOS. Open each sketch in Arduino IDE with its entire `src` folder intact. Select your actual board and port. Flash `anchor0`, `anchor1`, `anchor2` and `tag` to IDs 0,1,2,4. All four must be fixed in the room (no worn tag).
+The four complete sketch folders contain the DW1000 0.9.0 source and Apache-2.0 license. No library downloader, Library Manager installation or Wi-Fi header is needed. The ESP32 board package from Espressif Systems is still required; it supplies Arduino, SPI, Wire, WiFi, WebServer and FreeRTOS. Open each sketch in Arduino IDE with its entire `src` folder and sibling `firmware.cpp` intact. The .ino is a thin entry sketch; the ordinary C++ translation unit avoids Arduino-generated prototypes. Select your actual board and port. Flash `anchor0`, `anchor1`, `anchor2` and `tag` to IDs 0,1,2,4. All four must be fixed in the room (no worn tag).
 
 ## Settings taken from the supplied anchor/tag examples
 
