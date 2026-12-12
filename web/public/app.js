@@ -10,6 +10,25 @@ let epoch = 0, seq = crypto.getRandomValues(new Uint32Array(1))[0], feedback = 0
 let config = null, geometry = null, pf = null, history = [], last = null, lastAt = null;
 let bg = {}, rings = pairs.map(() => []), cal = null, modelInfo = null;
 let state = {}, connecting = false, modelRequest = 0;
+const CAL_SAMPLES=30, RING_SAMPLES=8, LINK_TEST_SAMPLES=3;
+const CAL_WINDOW_MS=120000, HEALTH_INTERVAL_MS=5000, LINK_FRESH_MS=10000;
+let calUntil=0, calNotice='', radio=pairs.map(()=>({hits:[],attempts:0,successes:0,error:'',lastAt:null}));
+const resetRadio=()=>{radio=pairs.map(()=>({hits:[],attempts:0,successes:0,error:'',lastAt:null}));};
+function radioSnapshot(){
+  const now=Date.now();
+  return radio.map((r,k)=>({id:linkIds[k],attempts:r.attempts,successes:r.successes,
+    recent:r.hits.filter(t=>now-t<=LINK_FRESH_MS).length,lastAt:r.lastAt,error:r.error,paused:Boolean(cal&&bg[k])}));
+}
+function finishCalibration(reason){
+  cal=null;calUntil=0;calNotice=reason;rings=pairs.map(()=>[]);pf=null;
+  if(Object.keys(bg).length===6){try{localStorage.setItem(key(),JSON.stringify(bg));}catch{}}
+}
+function expireCalibration(){
+  if(cal&&Date.now()>=calUntil){const n=Object.keys(bg).length;
+    finishCalibration(`Calibration stopped after 120 s: ${n}/6 links calibrated. ${n>=3?'Tracking can use the calibrated links after fresh samples arrive.':'Fewer than three calibrated links; check radio errors and retry.'}`);
+    return true;
+  }return false;
+}
 const stats = rows => {
   const mean = Array.from({length:128}, (_,i) => rows.reduce((s,r) => s+r[i],0)/rows.length);
   return [mean, mean.map((m,i) => rows.reduce((s,r) => s+(r[i]-m)**2,0)/rows.length)];
@@ -84,7 +103,8 @@ function statusDescription(s) {
     acquiring:['Checking devices','Waiting for the first acquisition cycle.','neutral'],
     normal:['Normal tracking','Six valid links are contributing to the current estimate.','good'],
     degraded:['Degraded tracking',`${s.links?.length||0} valid links are contributing. Some observations are unavailable.`,'warn'],
-    calibrating:['Background calibration','Keep the room empty until all six links are calibrated.','warn'],
+    calibrating:['Background calibration','Keep the room empty. Collecting valid CIR samples; isolated misses do not reset progress.','warn'],
+    uncalibrated:['Radio link validation','Check the per-link CIR diagnostics, then start empty-room calibration.','neutral'],
     weights:['Model unavailable','Upload valid trained JavaScript weights to enable inference.','warn'],
     insufficient:['Insufficient fresh observations','At least three valid links are needed. Check node connectivity and calibration.','warn'],
     stale:['Waiting for a fresh estimate','The previous estimate has expired; no current position is shown.','warn'],
@@ -112,13 +132,23 @@ function render(s) {
   if(!hasPosition&&validPoint(s.last_known))put('position-note','Last known position is on map');
   pill($('device-summary'),s.checked?`${online.length}/4 reachable`:'Not checked',s.checked?(online.length===4?'good':'warn'):'');
   ids.forEach((id,i)=>{const r=deviceRows[i],on=online.includes(id);r.address.textContent=config?config.ips[i].replace('http://',''):'Not configured';pill(r.badge,s.checked?(on?'Reachable':'Unreachable'):'Not checked',s.checked?(on?'good':'bad'):'');});
-  linkIds.forEach((id,i)=>{const l=links.find(v=>v.id===id),row=observationRows[i];row.tof.textContent=l?fmt(l.tof_ns):'—';row.scale.textContent=l?fmt(l.scale_ns):'—';pill(row.badge,l?'Valid':s.checked?'No data':'Pending',l?'good':'');});
+  linkIds.forEach((id,i)=>{
+    const l=links.find(v=>v.id===id),row=observationRows[i],r=s.radio?.[i];
+    row.tof.textContent=l?fmt(l.tof_ns):'—';row.scale.textContent=l?fmt(l.scale_ns):'—';
+    const label=l?'Valid estimate':r?.paused?'Calibrated / paused':r?.error?r.error:r?.recent>=LINK_TEST_SAMPLES?'CIR validated':r?.recent?`CIR ${r.recent}/${LINK_TEST_SAMPLES}`:r?.lastAt?'CIR stale':s.checked?'Awaiting CIR':'Pending';
+    pill(row.badge,label,l||r?.paused||(!r?.error&&r?.recent>=LINK_TEST_SAMPLES)?'good':r?.error?'bad':r?.recent?'warn':'');
+    row.badge.title=r?`${r.successes}/${r.attempts} successful captures; ${r.error||'no latest error'}`:'';
+  });
+  const validated=(s.radio||[]).filter(r=>!r.error&&r.recent>=LINK_TEST_SAMPLES).length;
+  put('radio-summary',`${validated}/6 recently validated radio links (3 valid CIR captures within 10 s).`);
+  put('cal-notice',cal?`Time remaining: ${Math.max(0,Math.ceil((calUntil-Date.now())/1000))} s. Failed attempts do not erase accepted samples.`:calNotice||'');
   const counts=linkIds.map((id,i)=>bg[i]?30:Math.min(30,s.calibration_progress?.[id]||0));
   const complete=counts.filter(v=>v===30).length,total=counts.reduce((a,b)=>a+b,0),pct=Math.round(total/180*100);
   put('progress',`${complete} / 6 links calibrated`);put('cal-count',`${pct}%`);width('cal-meter',pct);
   calibrationRows.forEach((r,i)=>{r.count.textContent=`${counts[i]}/30`;r.fill.style.width=`${counts[i]/30*100}%`;});
-  pill($('cal-state'),cal?'In progress':complete===6?'Calibrated':'Not calibrated',cal?'warn':complete===6?'good':'');
+  pill($('cal-state'),cal?'In progress':complete===6?'Calibrated':complete?'Partial':'Not calibrated',cal||complete&&complete<6?'warn':complete===6?'good':'');
   $('cal').disabled=!config||Boolean(cal);put('cal',cal?'Calibration in progress…':complete===6?'Recalibrate empty room':'Start empty-room calibration');
+  $('finish-cal').hidden=!cal;$('finish-cal').disabled=!cal||complete<3;
   $('download').disabled=!s.updatedAt&&!s.history?.length;$('clear-history').disabled=!s.history?.length;
   renderModel();draw(s);
 }
@@ -133,9 +163,28 @@ function ip(value) {
   const parts=value.trim().split('.');if(parts.length!==4||parts.some(p=>!/^\d{1,3}$/.test(p)))throw Error('Enter four valid private IPv4 addresses.');
   const a=parts.map(Number);if(a.some(n=>n>255)||!(a[0]===10||a[0]===192&&a[1]===168||a[0]===172&&a[1]>=16&&a[1]<=31))throw Error('Enter private IPv4 addresses only.');return 'http://'+a.join('.');
 }
-async function node(c,i,path,method='GET'){
-  const r=await fetch(c.ips[i]+path,{method,headers:method==='POST'?{'X-UWB-Request':'1'}:{},cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.any([c.controller.signal,AbortSignal.timeout(path==='/health'&&!c.checked?15000:1000)])});
-  if(!r.ok)throw Error('Node '+ids[i]+' HTTP '+r.status);return r.json();
+async function node(c,i,path,method='GET',timeout=path==='/health'&&!c.checked?15000:1000){
+  const r=await fetch(c.ips[i]+path,{method,headers:method==='POST'?{'X-UWB-Request':'1'}:{},cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.any([c.controller.signal,AbortSignal.timeout(Math.max(1,Math.ceil(timeout)))])});
+  if(!r.ok){const e=Error('Node '+ids[i]+' HTTP '+r.status);e.httpStatus=r.status;throw e;}return r.json();
+}
+function errorLabel(stage,e){return `${stage}: ${e.httpStatus?'HTTP '+e.httpStatus:e.name==='TimeoutError'?'timeout':e.message||String(e)}`;}
+async function acquire(c,k,current,deadline=Infinity){
+  const [i,j]=pairs[k];seq=(seq+1)>>>0;const requested=seq;
+  const remaining=()=>Math.min(1000,deadline-Date.now());
+  if(!current()||remaining()<=0)return {error:'Acquisition cancelled'};
+  try{const ack=await node(c,i,'/pulse?cmd='+encodeURIComponent(requested+','+ids[j]),'POST',remaining());if(ack.ok!==true)throw Error('invalid acknowledgement');}
+  catch(e){return {error:errorLabel('Pulse',e)};}
+  // Keep transmissions serialized. Retry only the matching CIR read, never retransmit
+  // the same sequence. The ESP32 retains the latest matching sample for 1500 ms.
+  const pollUntil=Math.min(deadline,Date.now()+350);
+  for(const wait of [15,25,45,75]){
+    if(!current()||Date.now()+wait>=pollUntil)break;
+    await sleep(wait);if(!current()||Date.now()>=pollUntil)break;
+    try{const r=await node(c,j,`/cir?seq=${requested}&tx=${ids[i]}`,'GET',Math.min(remaining(),pollUntil-Date.now()));
+      return validSamples(r.samples)?{samples:r.samples}:{error:'CIR: invalid samples'};
+    }catch(e){if(e.httpStatus!==404)return {error:errorLabel('CIR',e)};}
+  }
+  return {error:'CIR: no matching frame (404)'};
 }
 async function api(body,signal){
   const opts=body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
@@ -144,7 +193,7 @@ async function api(body,signal){
   if(!r.ok)throw Error(data.error||`Inference API unavailable (HTTP ${r.status}).`);return data;
 }
 function base(online=[],checked=false){
-  return {online,checked,anchors:geometry?.anchors,bounds:geometry?.bounds_xy,history:history.slice(),links:[],position:null,last_known:last,last_age_s:lastAt===null?null:(Date.now()-lastAt)/1000,model:modelInfo?.ready?modelInfo:null,weight_error:modelInfo?.error,calibrated_links:Object.keys(bg).length,calibration_progress:cal?Object.fromEntries(linkIds.map((id,k)=>[id,bg[k]?30:cal[k].length])):null,updatedAt:null};
+  return {online,checked,anchors:geometry?.anchors,bounds:geometry?.bounds_xy,history:history.slice(),links:[],position:null,last_known:last,last_age_s:lastAt===null?null:(Date.now()-lastAt)/1000,model:modelInfo?.ready?modelInfo:null,weight_error:modelInfo?.error,calibrated_links:Object.keys(bg).length,radio:radioSnapshot(),calibration_progress:cal?Object.fromEntries(linkIds.map((id,k)=>[id,bg[k]?30:cal[k].length])):null,updatedAt:null};
 }
 function markGap(){if(history.length&&history.at(-1)!==null){history.push(null);if(history.length>1000)history.shift();}}
 async function refreshModel(){
@@ -154,30 +203,52 @@ async function refreshModel(){
   finally{if(request===modelRequest){controls();render({...base(),status:'idle'});}}
 }
 async function cycle(c){
-  const generation=epoch,online=[];const current=()=>config===c&&generation===epoch;
-  await Promise.all(ids.map(async(id,i)=>{try{const h=await node(c,i,'/health');if(h.id===id)online.push(id);}catch{}}));
-  if(!current())return;c.online=online;c.checked=true;
-  const frames={};
+  const generation=epoch;const current=()=>config===c&&generation===epoch;
+  expireCalibration();
+  if(!c.checked||Date.now()-(c.healthAt||0)>=HEALTH_INTERVAL_MS){
+    const online=[];
+    await Promise.all(ids.map(async(id,i)=>{try{const h=await node(c,i,'/health','GET',cal?Math.min(1000,Math.max(1,calUntil-Date.now())):c.checked?1000:15000);if(h.id===id)online.push(id);else console.warn(`[UWB] Node ${id}: ID mismatch`,h);}catch(e){if(current())console.warn(`[UWB] Node ${id} health:`,e);}}));
+    if(!current())return;c.online=online;c.checked=true;c.healthAt=Date.now();
+  }
+  const online=c.online,frames={};
+  const publish=()=>{if(cal||!Object.keys(bg).length){const s=base(online,true);render({...s,status:cal?'calibrating':'uncalibrated',updatedAt:Date.now()});}};
+  put('connection',online.length?`${online.length} of 4 nodes reachable · JavaScript inference backend`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
+  if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
   for(let k=0;k<pairs.length;k++){
-    if(!current())return;const [i,j]=pairs[k];if(!online.includes(ids[i])||!online.includes(ids[j]))continue;
-    seq=(seq+1)>>>0;
-    try{await node(c,i,'/pulse?cmd='+encodeURIComponent(seq+','+ids[j]),'POST');await sleep(75);if(!current())return;const r=await node(c,j,'/cir?seq='+seq+'&tx='+ids[i]);if(validSamples(r.samples))frames[k]=r.samples;}catch{}
-    await sleep(45);
+    if(!current())return;
+    if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
+    if(cal&&bg[k])continue;
+    const [i,j]=pairs[k],r=radio[k];
+    if(!online.includes(ids[i])||!online.includes(ids[j])){r.error='Endpoint offline';rings[k]=[];publish();continue;}
+    const deadline=cal?calUntil:Infinity;
+    r.attempts++;
+    const result=await acquire(c,k,current,deadline);
+    if(!current())return;
+    if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
+    const a=result.samples;
+    if(a){
+      const now=Date.now();r.successes++;r.lastAt=now;r.error='';r.hits=r.hits.filter(t=>now-t<=LINK_FRESH_MS).slice(-LINK_TEST_SAMPLES+1);r.hits.push(now);
+      frames[k]=a;rings[k].push(a);if(rings[k].length>RING_SAMPLES)rings[k].shift();
+      if(cal&&!bg[k]){cal[k].push(a);if(cal[k].length===CAL_SAMPLES)bg[k]=stats(cal[k]);}
+    }else{
+      r.error=result.error;rings[k]=[]; // Keep calibration samples, not the live consecutive ring.
+      if(r.attempts===1||r.attempts%10===0)console.warn(`[UWB] ${linkIds[k]}: ${r.error}`);
+    }
+    publish();
+    // Allow the transmitting node to return to RX before the next pair.
+    await sleep(a?10:55);
   }
   if(!current())return;
-  for(let k=0;k<6;k++){
-    const a=frames[k];if(!a){rings[k]=[];if(cal&&!bg[k])cal[k]=[];continue;}
-    rings[k].push(a);if(rings[k].length>8)rings[k].shift();
-    if(cal&&!bg[k]){cal[k].push(a);if(cal[k].length===30)bg[k]=stats(cal[k]);}
-  }
-  if(cal&&Object.keys(bg).length===6){cal=null;try{localStorage.setItem(key(),JSON.stringify(bg));}catch{}}
+  if(cal&&Object.keys(bg).length===6){finishCalibration('All six links calibrated. Collecting eight fresh samples per link for tracking.');render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
+  if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
   let s=base(online,true);s.updatedAt=Date.now();
   if(cal)s.status='calibrating';
+  else if(!Object.keys(bg).length)s.status='uncalibrated';
   else if(!modelInfo?.ready)s.status='weights';
   else{
     const links=[];
-    for(let k=0;k<6;k++)if(frames[k]&&bg[k]&&rings[k].length===8)links.push({pair:k,profiles:[frames[k],bg[k][0],stats(rings[k])[1],bg[k][1]]});
-    if(links.length>=3){
+    for(let k=0;k<6;k++)if(frames[k]&&bg[k]&&rings[k].length===RING_SAMPLES)links.push({pair:k,profiles:[frames[k],bg[k][0],stats(rings[k])[1],bg[k][1]]});
+    if(links.length>=3&&new Set(links.flatMap(l=>pairs[l.pair])).size>=3){
       const result=await api({links,pf},c.controller.signal);if(!current())return;
       s={...s,...result,status:['normal','degraded'].includes(result.status)?result.status:'insufficient'};
       if(validPoint(s.position)){pf=s.pf;last=s.position;lastAt=Date.now();history.push(last);if(history.length>1000)history.shift();s.last_known=last;s.last_age_s=0;}else{s.position=null;s.uncertainty_m=null;}
@@ -186,6 +257,8 @@ async function cycle(c){
   }
   if(!current())return;if(!validPoint(s.position))markGap();s.history=history.slice();render(s);
   put('connection',online.length?`${online.length} of 4 nodes reachable · JavaScript inference backend`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
+  if((cal||!Object.keys(bg).length)&&Date.now()-(c.feedbackAt||0)<2000)return;
+  c.feedbackAt=Date.now();
   const pos=s.position||[0,0],status=s.status==='normal'?1:s.status==='degraded'?2:cal?3:4;
   const msg=['S',1,session,++feedback,1,0,status,modelInfo?.provenance==='synthetic'?1:0,...pos.map(v=>v.toFixed(4)),-1,s.links.length,s.uncertainty_m??-1].join(',');
   await Promise.all(ids.map((id,i)=>online.includes(id)&&current()?node(c,i,'/feedback?cmd='+encodeURIComponent(msg),'POST').catch(()=>{}):null));
@@ -194,7 +267,7 @@ async function run(c){
   while(config===c){
     const generation=epoch;
     try{await cycle(c);}catch(e){if(config!==c||generation!==epoch)continue;markGap();render({...base(c.online||[],Boolean(c.checked)),status:'error',runtime_error:e.message,updatedAt:Date.now()});put('connection',e.message);}
-    await sleep(120);
+    await sleep(cal?25:120);
   }
 }
 $('connect').addEventListener('submit',async e=>{
@@ -207,17 +280,21 @@ $('connect').addEventListener('submit',async e=>{
     const m=await api();if(generation!==epoch)return;modelInfo=m;geometry=m.geometry;
     if(!geometry?.anchors||!geometry?.bounds_xy)throw Error('The inference API did not return room geometry.');
     try{localStorage.setItem('uwb-node-ips-v1',JSON.stringify(ips.map(v=>v.slice(7))));}catch{}
-    config={ips,controller:new AbortController(),online:[],checked:false};pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;
+    config={ips,controller:new AbortController(),online:[],checked:false};pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';resetRadio();
     try{const stored=JSON.parse(localStorage.getItem(key())||'{}');if(Object.keys(stored).length===6&&pairs.every((_,i)=>Array.isArray(stored[i])&&stored[i].length===2&&stored[i].every(r=>Array.isArray(r)&&r.length===128&&r.every(v=>Number.isFinite(v)&&v>=0))))bg=stored;}catch{}
     connecting=false;controls();render({...base(),status:'acquiring'});put('connection','Checking devices. Grant local network access if prompted.');void run(config);
   }catch(e){if(generation!==epoch)return;connecting=false;controls();render({...base(),status:'error',runtime_error:e.message});put('connection',e.message);}
 });
 $('disconnect').addEventListener('click',()=>{
-  ++epoch;++modelRequest;connecting=false;if(config)config.controller.abort();config=null;if(cal)bg={};cal=null;pf=null;rings=pairs.map(()=>[]);markGap();controls();render({...base(),status:'idle'});put('connection','Disconnected. Live acquisition stopped. Reconnect to start a new session.');
+  ++epoch;++modelRequest;connecting=false;if(config)config.controller.abort();config=null;if(cal)bg={};cal=null;calUntil=0;calNotice='';resetRadio();pf=null;rings=pairs.map(()=>[]);markGap();controls();render({...base(),status:'idle'});put('connection','Disconnected. Live acquisition stopped. Reconnect to start a new session.');
 });
 $('cal').addEventListener('click',()=>{
   if(!config||cal||!confirm('Confirm the room is empty. This will replace background calibration and clear the current trajectory.'))return;
-  ++epoch;cal=pairs.map(()=>[]);try{localStorage.removeItem(key());}catch{}bg={};rings=pairs.map(()=>[]);pf=null;history=[];last=null;lastAt=null;render({...base(config.online,config.checked),status:'calibrating'});
+  ++epoch;cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;calNotice='';try{localStorage.removeItem(key());}catch{}bg={};rings=pairs.map(()=>[]);pf=null;history=[];last=null;lastAt=null;render({...base(config.online,config.checked),status:'calibrating'});
+});
+$('finish-cal').addEventListener('click',()=>{
+  if(!config||!cal||Object.keys(bg).length<3)return;
+  ++epoch;finishCalibration('Partial calibration accepted. Collecting eight fresh samples per calibrated link.');render({...base(config.online,config.checked),status:'insufficient',updatedAt:Date.now()});
 });
 $('clear-history').addEventListener('click',()=>{history=[];if(validPoint(state.position))history.push(state.position);render({...state,history:history.slice()});});
 $('download').addEventListener('click',()=>{const {pf:ignored,...snapshot}=state;const url=URL.createObjectURL(new Blob([JSON.stringify({...snapshot,exportedAt:new Date().toISOString()},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='uwb-session-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);});
