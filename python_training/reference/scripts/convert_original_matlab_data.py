@@ -15,45 +15,70 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from scipy.io import loadmat, savemat
+from scipy.io import loadmat, savemat, whosmat
+import re
 
 LINKS = ("01", "02", "04", "12", "14", "24")
 PAIRS = np.array([[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]], dtype=np.int64)
 
 
-def merged(*paths: Path) -> dict:
-    out: dict = {}
-    for path in paths:
-        out.update({k: v for k, v in loadmat(path, squeeze_me=True).items() if not k.startswith("__")})
-    return out
+class MatInputs:
+    """Index MAT v5 metadata and load only the requested variable."""
+    def __init__(self, *paths):
+        self.index = {}
+        for path in paths:
+            print(f"Reading metadata: {path}", flush=True)
+            for name, shape, kind in whosmat(path):
+                self.index.setdefault(name, (path, shape))
+                print(f"  {name}: {shape} ({kind})", flush=True)
+
+    def get(self, candidates):
+        norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+        for candidate in candidates:
+            matches = [k for k in self.index if norm(k) == norm(candidate)]
+            if len(matches) > 1:
+                raise ValueError(f"Ambiguous variable {candidate}: {matches}")
+            if matches:
+                key = matches[0]
+                path, shape = self.index[key]
+                return np.asarray(loadmat(path, variable_names=[key], squeeze_me=True)[key])
+        raise KeyError(f"Missing {candidates}; available variables: {list(self.index)}")
 
 
-def find_key(raw: dict, candidates: list[str]) -> str:
-    lower = {k.lower(): k for k in raw}
-    for candidate in candidates:
-        if candidate.lower() in lower:
-            return lower[candidate.lower()]
-    raise KeyError(f"Missing variable. Tried {candidates}. Available examples: {list(raw)[:30]}")
+def variance_names(prefix, link):
+    return [f"{prefix}_re_{kind}{link}" for kind in
+            ("VAR", "CIRVar", "CIR_VAR", "Variance", "CIRVariance", "CIR_Variance", "CIR_Var", "Var_CIR")]
 
 
-def get(raw: dict, candidates: list[str]) -> np.ndarray:
-    return np.asarray(raw[find_key(raw, candidates)])
-
-
-def as_rows(x: np.ndarray) -> np.ndarray:
-    x = np.asarray(x)
-    if x.ndim == 1:
-        return x.reshape(1, -1)
-    return x if x.shape[0] >= x.shape[1] or x.shape[1] > 100 else x.T
-
-
-def interp_rows(time_old: np.ndarray, values: np.ndarray, time_new: np.ndarray) -> np.ndarray:
+def rows(values, n, label):
     values = np.asarray(values)
-    if values.shape[0] != time_old.size and values.shape[1] == time_old.size:
-        values = values.T
+    if values.ndim == 1 and values.size == n:
+        return values.reshape(n, 1)
+    if values.ndim != 2:
+        raise ValueError(f"{label}: expected matrix, got {values.shape}")
+    if values.shape[0] == n:
+        return values
+    if values.shape[1] == n:
+        return values.T
+    raise ValueError(f"{label}: shape {values.shape} incompatible with {n} timestamps")
+
+
+def interp_rows(time_old, values, time_new, *, magnitude=False):
+    values = rows(values, time_old.size, "profile")
     result = np.empty((time_new.size, values.shape[1]), dtype=np.float32)
+    order = np.argsort(time_old, kind="stable")
+    sorted_time = time_old[order]
+    unique_time, first = np.unique(sorted_time, return_index=True)
+    order = order[first]
     for col in range(values.shape[1]):
-        result[:, col] = np.interp(time_new, time_old, values[:, col])
+        v = values[order, col]
+        if magnitude:
+            v = np.abs(v)
+        elif np.iscomplexobj(v):
+            raise ValueError("Unexpected complex-valued variance/position")
+        if not np.isfinite(v).all():
+            raise ValueError(f"Nonfinite input column {col}")
+        result[:, col] = np.interp(time_new, unique_time, v)
     return result
 
 
@@ -65,51 +90,69 @@ def main() -> None:
     parser.add_argument("--output", default=Path("data/uwb_original_standard.mat"), type=Path)
     args = parser.parse_args()
 
-    raw = merged(args.background, args.dynamic, args.anchors)
-    anchors = get(raw, ["AnchorPos", "anchors"]).astype(float)
-    if anchors.shape == (2, 4):
+    raw = MatInputs(args.background, args.dynamic, args.anchors)
+    get = raw.get
+    anchors = get(["AnchorPos", "anchors"]).astype(float)
+    if anchors.ndim != 2:
+        raise ValueError(f"Invalid anchor shape {anchors.shape}")
+    if anchors.shape[0] != 4 and anchors.shape[1] == 4:
         anchors = anchors.T
-    delay_grid = get(raw, ["re_SampTime", "delay_grid_ns"]).reshape(-1).astype(float)
+    if anchors.shape[0] != 4 or anchors.shape[1] not in (2, 3):
+        raise ValueError(f"Expected four 2D/3D anchors, got {anchors.shape}")
+    anchors = anchors[:, :2]
+    delay_grid = get(["re_SampTime", "delay_grid_ns"]).reshape(-1).astype(float)
+    if not np.isfinite(delay_grid).all() or not np.all(np.diff(delay_grid) > 0):
+        raise ValueError("Delay grid must be finite and strictly increasing")
 
-    times, cirs, variances, mus, total_tofs = [], [], [], [], []
-    cir_bg, var_bg, los = [], [], []
-    for link in LINKS:
-        time = get(raw, [f"Dyn_re_tUWB{link}"]).reshape(-1).astype(float)
-        cir = get(raw, [f"Dyn_re_CIR{link}"]).astype(float)
-        var = get(raw, [f"Dyn_re_VAR{link}", f"Dyn_re_CIRVar{link}", f"Dyn_re_Var{link}"]).astype(float)
-        mu = get(raw, [f"Dyn_re_MU{link}"]).astype(float)
-        tof = get(raw, [f"Dyn_real_ToF{link}"]).reshape(-1).astype(float)
-        times.append(time)
-        cirs.append(cir)
-        variances.append(var)
-        mus.append(mu)
-        total_tofs.append(tof)
-        cir_bg.append(get(raw, [f"Bg_re_CIR{link}"]).reshape(-1))
-        var_bg.append(get(raw, [f"Bg_re_VAR{link}", f"Bg_re_CIRVar{link}", f"Bg_re_Var{link}"]).reshape(-1))
-        los.append(float(get(raw, [f"ToF_TRx{link}"]).reshape(-1)[0]))
-
+    times = [get([f"Dyn_re_tUWB{link}"]).reshape(-1).astype(float) for link in LINKS]
+    if any(t.size < 2 or not np.isfinite(t).all() for t in times):
+        raise ValueError("Invalid link timestamps")
     start = max(t.min() for t in times)
     end = min(t.max() for t in times)
-    dt = float(np.median(np.concatenate([np.diff(t) for t in times])))
-    common_time = np.arange(start, end + 0.5 * dt, dt)
+    steps = np.concatenate([np.diff(np.unique(t)) for t in times])
+    if steps.size == 0 or end <= start:
+        raise ValueError("No shared time interval")
+    dt = float(np.median(steps))
+    common_time = start + np.arange(int(np.floor((end-start)/dt))+1)*dt
     t_count, l_count, b_count = common_time.size, len(LINKS), delay_grid.size
+    if t_count < 3:
+        raise ValueError("Too few shared timestamps")
     cir_dynamic = np.empty((t_count, l_count, b_count), dtype=np.float32)
     var_dynamic = np.empty_like(cir_dynamic)
     tof_total = np.empty((t_count, l_count), dtype=np.float64)
-    xy_per_link = []
-    for l in range(l_count):
-        cir_dynamic[:, l] = interp_rows(times[l], cirs[l], common_time)
-        var_dynamic[:, l] = interp_rows(times[l], variances[l], common_time)
-        tof_total[:, l] = np.interp(common_time, times[l], total_tofs[l])
-        mu = mus[l]
-        if mu.shape[0] != times[l].size and mu.shape[1] == times[l].size:
-            mu = mu.T
-        xy_per_link.append(interp_rows(times[l], mu[:, :2], common_time))
+    cir_bg, var_bg, los, xy_per_link = [], [], [], []
+    for l, link in enumerate(LINKS):
+        print(f"Converting link {link}", flush=True)
+        time = times[l]
+        for names, dest, magnitude in [([f"Dyn_re_CIR{link}"], cir_dynamic, True),
+                                        (variance_names("Dyn", link), var_dynamic, False)]:
+            v = get(names)
+            dest[:, l] = interp_rows(time, v, common_time, magnitude=magnitude)
+            del v
+        mu = rows(get([f"Dyn_re_MU{link}"]), time.size, "trajectory")
+        if mu.shape[1] < 2:
+            raise ValueError(f"Missing XY coordinates for {link}")
+        xy_per_link.append(interp_rows(time, mu[:, :2], common_time))
+        tof = get([f"Dyn_real_ToF{link}"]).reshape(-1)
+        if tof.size != time.size:
+            raise ValueError(f"ToF length mismatch for {link}")
+        order = np.argsort(time, kind="stable")
+        unique, first = np.unique(time[order], return_index=True)
+        tof_total[:, l] = np.interp(common_time, unique, tof[order[first]])
+        cir_bg.append(np.abs(get([f"Bg_re_CIR{link}"]).reshape(-1)))
+        var_bg.append(get(variance_names("Bg", link)).reshape(-1))
+        los.append(float(get([f"ToF_TRx{link}"]).reshape(-1)[0]))
     trajectory_xy = np.mean(np.stack(xy_per_link), axis=0)
+    for name, array in [("anchors", anchors), ("ToF", tof_total), ("LOS", los), ("CIR background", cir_bg), ("variance background", var_bg)]:
+        if not np.isfinite(array).all():
+            raise ValueError(f"Nonfinite {name}")
+    if np.shape(cir_bg) != (l_count, b_count) or np.shape(var_bg) != (l_count, b_count):
+        raise ValueError("Background profile length differs from delay grid")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = args.output.with_name(args.output.name + ".tmp")
     savemat(
-        args.output,
+        temporary,
         {
             "anchors": anchors,
             "link_pairs": PAIRS + 1,
@@ -124,8 +167,10 @@ def main() -> None:
             "var_dynamic": var_dynamic,
             "description": "Converted from the official UWB Radar Pedestrian Tracking MATLAB dataset.",
         },
-        do_compression=True,
+        do_compression=False,
+        appendmat=False,
     )
+    temporary.replace(args.output)
     print(f"Wrote {args.output} with T={t_count}, L={l_count}, B={b_count}")
 
 
