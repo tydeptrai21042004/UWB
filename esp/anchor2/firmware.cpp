@@ -7,8 +7,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
-#define WIFI_SSID "1"
-#define WIFI_PASSWORD "phongthichbucuty"
+#define WIFI_SSID "P412"
+#define WIFI_PASSWORD "987654321"
 #define WEB_ORIGIN "https://uwb-phi.vercel.app"
 #define PIN_RST 25
 #define PIN_IRQ 34
