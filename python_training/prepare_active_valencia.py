@@ -102,6 +102,22 @@ def normkey(s):
     return re.sub(r'[^a-z0-9]','',s)
 
 
+def scenario_name(value):
+    key=normkey(str(value or ''))
+    if key in ('lab','laboratory','laboratorio'): return 'lab'
+    if key in ('corridor','hallway','pasillo','corredor'): return 'corridor'
+    if not key: return None
+    # Retain other named scenarios (e.g. calibration); never match them to lab/corridor.
+    return key
+
+
+def lookup(table_data, scenario, ident, kind):
+    key=(scenario,ident)
+    if key in table_data: return table_data[key]
+    if (None,ident) in table_data: return table_data[None,ident]
+    raise ValueError(f'No {kind} ground truth for scenario={scenario!r}, id={ident}; available={sorted(str(k) for k in table_data)}')
+
+
 def table(arc, name, kind):
     text=arc.read(name).decode('utf-8-sig')
     try: delim=csv.Sniffer().sniff(text[:4096],delimiters=',;\t').delimiter
@@ -127,6 +143,7 @@ def table(arc, name, kind):
                 if key in fields: return fields[key],factor
         if optional: return None
         raise ValueError(f'Missing {a} coordinate in {kind}: {reader.fieldnames}')
+    scenario_col=col('scenario','escenario','environment','entorno','scene','room',optional=True)
     axes=[axis('x'),axis('y')]
     z=axis('z',optional=True)
     if z: axes.append(z)
@@ -134,6 +151,7 @@ def table(arc, name, kind):
     for row in reader:
         if not any(v and str(v).strip() for v in row.values()): continue
         k=anchor_id(row[ident]) if kind=='anchors' else integer(re.sub(r'^(?:id(?:P)?|P(?:oint|unto)?)\s*','',row[ident].strip(),flags=re.I))
+        k=(scenario_name(row.get(scenario_col)) if scenario_col else None,k)
         p=np.array([float(row[a].strip().replace(',','.'))*factor for a,factor in axes])
         if not np.isfinite(p).all(): raise ValueError('Nonfinite ground truth')
         if k in result and not np.array_equal(result[k],p): raise ValueError(f'Ambiguous {kind} id {k}')
@@ -194,20 +212,21 @@ def convert(archive,out,max_windows=1000):
             if len(matches)!=1: raise ValueError(f'Expected one {kind}.csv')
             gt[kind]=table(arc,matches[0],kind)
         anchors,points=gt['anchors'],gt['points']
-        print(f'Ground truth: anchor IDs={sorted(anchors)}; points={len(points)}',flush=True)
-        if not all(a in anchors for a in ANCHORS): raise ValueError('A1-A3 missing in ground truth')
-        dims={len(v) for v in [*anchors.values(),*points.values()]}
-        if len(dims)!=1: raise ValueError('Anchor and point coordinate dimensions differ')
+        print(f'Ground truth: anchor keys={sorted(map(str,anchors))}; points={len(points)}',flush=True)
+        dims=set()
+        print('Anchor geometry:', {str(k):v.tolist() for k,v in anchors.items()},flush=True)
         calibration=validate_calibration(arc,dw)
         print('DS-TWR calibration:',calibration,flush=True)
         captures=[n for n in dw if re.search(r'/(lab|corridor)/[^/]+_id\d+\.txt$',n,re.I)]
         if not captures: raise ValueError('No DW1000 lab/corridor captures matched')
         for i,name in enumerate(captures,1):
-            m=re.search(r'/(lab|corridor)/[^/]+_id(\d+)\.txt$',name,re.I); point=int(m[2]); windows=defaultdict(list); run_lengths=defaultdict(int)
+            m=re.search(r'/(lab|corridor)/[^/]+_id(\d+)\.txt$',name,re.I); scenario=m[1].lower(); point=int(m[2]); windows=defaultdict(list); run_lengths=defaultdict(int)
             if arc.getinfo(name).file_size==0:
                 skips['empty_capture']+=1; continue
-            if point not in points: raise ValueError(f'No ground truth for point {point}: {name}')
-            position=tuple(points[point].tolist())
+            point_xyz=lookup(points,scenario,point,'point')
+            # Same physical coordinates within a scenario must stay in one partition,
+            # even if orientation or measurement-point ID changes.
+            position=(scenario,*point_xyz.tolist())
             for seq,line in enumerate(arc.read(name).decode('utf-8-sig',errors='replace').splitlines()):
                 if not line.strip(): continue
                 try: r=record(line); a=anchor_id(r['Anc'])
@@ -215,15 +234,17 @@ def convert(archive,out,max_windows=1000):
                     skips['invalid_record:'+type(e).__name__+':'+str(e)[:100]]+=1;windows.clear();run_lengths.clear();continue
                 if a not in ANCHORS: continue
                 try:
-                    z=measured_range(r); p=aligned_cir(r); y=float(np.linalg.norm(points[point]-anchors[a]))
+                    anchor_xyz=lookup(anchors,scenario,a,'anchor')
+                    if point_xyz.shape!=anchor_xyz.shape: raise ValueError(f'Coordinate dimensions differ for {scenario}/A{a}/P{point}; no inferred height')
+                    z=measured_range(r); p=aligned_cir(r); y=float(np.linalg.norm(point_xyz-anchor_xyz))
                     if not .03<y<100: raise ValueError('invalid truth')
                 except (ValueError,KeyError,TypeError,OverflowError) as e:
                     skips['invalid_packet:'+type(e).__name__+':'+str(e)[:100]]+=1;windows[a]=[];run_lengths[a]=0;continue
-                valid_packets[a]+=1; run_lengths[a]+=1
+                dims.add(len(point_xyz)); valid_packets[a]+=1; run_lengths[a]+=1
                 w=windows[a];w.append(p)
                 if len(w)>8: del w[0]
                 if len(w)==8:
-                    row={'schema':'active-ufusepf-residual-v2','source':DOI,'session':'valencia-position-'+','.join(map(str,position)),'anchor':ANCHORS.index(a),'range_m':z,'truth_m':y,'cir_window':w.copy(),'source_file':name,'source_row':seq,'source_anchor':a,'source_point':point}
+                    row={'schema':'active-ufusepf-residual-v2','source':DOI,'session':'valencia-position-'+','.join(map(str,position)),'anchor':ANCHORS.index(a),'range_m':z,'truth_m':y,'cir_window':w.copy(),'source_file':name,'source_row':seq,'source_anchor':a,'source_point':point,'source_scenario':scenario}
                     dense[position].append(row)
                     if run_lengths[a]%8==0: groups[position].append(row)
             print(f'Valencia capture {i}/{len(captures)} | nonoverlap={sum(map(len,groups.values()))} | sliding={sum(map(len,dense.values()))}',flush=True)
@@ -243,7 +264,7 @@ def convert(archive,out,max_windows=1000):
                 r['split']=s;f.write(json.dumps(r,separators=(',',':'),allow_nan=False)+'\n');counts[s,a]+=1
     if any(counts[s,a]<20 for s in SPLITS for a in range(3)): raise ValueError('Insufficient split windows')
     tmp.replace(out)
-    audit={'doi':DOI,'archive_md5':digest(archive),'archive_bytes':archive.stat().st_size,'chipset':'DW1000','anchors':list(ANCHORS),'source_files':len(captures),'counts':{f'{s}/A{a+1}':v for (s,a),v in counts.items()},'skips':dict(skips),'valid_packets_per_anchor':dict(valid_packets),'window_stride_packets':stride,'overlapping_windows':stride<8,'split':'position-disjoint, deterministic 50/25/25 target proportions; no model-based selection','positions_per_split':dict(Counter(mapping.values())),'geometry_dimensions':next(iter(dims)),'calibration':calibration,'window':'8 ordered valid packets of same link in one capture, 128 measured samples from fractional FP; stride recorded separately; overlapping windows are not independent observations','scope':'external measured range correction; live hardware transfer not verified'}
+    audit={'doi':DOI,'archive_md5':digest(archive),'archive_bytes':archive.stat().st_size,'chipset':'DW1000','anchors':list(ANCHORS),'source_files':len(captures),'counts':{f'{s}/A{a+1}':v for (s,a),v in counts.items()},'skips':dict(skips),'valid_packets_per_anchor':dict(valid_packets),'window_stride_packets':stride,'overlapping_windows':stride<8,'split':'position-disjoint, deterministic 50/25/25 target proportions; no model-based selection','positions_per_split':dict(Counter(mapping.values())),'geometry_dimensions':next(iter(dims)) if len(dims)==1 else sorted(dims),'ground_truth_key':'scenario + numeric ID; unscoped fallback only if table explicitly unscoped','calibration':calibration,'window':'8 ordered valid packets of same link in one capture, 128 measured samples from fractional FP; stride recorded separately; overlapping windows are not independent observations','scope':'external measured range correction; live hardware transfer not verified'}
     out.with_suffix('.audit.json').write_text(json.dumps(audit,indent=2));print(json.dumps(audit,indent=2),flush=True)
 
 
@@ -252,6 +273,12 @@ if __name__=='__main__':
     try:
         archive=a.archive or download(a.cache)
         if archive.stat().st_size>MAX_BYTES or digest(archive)!=MD5: raise ValueError('Expected official pinned Valencia archive')
+        with zipfile.ZipFile(archive) as arc:
+            info={}
+            for name in arc.namelist():
+                if name.lower().endswith(('/groundtruth/anchors.csv','/groundtruth/points.csv')):
+                    info[name]=arc.read(name).decode('utf-8-sig',errors='replace')
+            (a.cache/'valencia_ground_truth.json').write_text(json.dumps(info,indent=2),encoding='utf-8')
         convert(archive,a.output,a.max_windows)
     except Exception:
         a.cache.mkdir(parents=True,exist_ok=True)

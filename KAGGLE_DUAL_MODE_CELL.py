@@ -607,6 +607,14 @@ for i in range(torch.cuda.device_count()):
             print(name, "FAILED:", e, flush=True)
             if name == "active":
                 active_archive_diagnostics()
+                for diagnostic in ('valencia_ground_truth.json', 'valencia_conversion_error.txt'):
+                    source = ACTIVE_CACHE / diagnostic
+                    if source.is_file():
+                        shutil.copy2(source, OUT / diagnostic)
+                original = LOG / 'active_data.log'
+                if original.is_file():
+                    print('ACTIVE DATA ORIGINAL LOG (tail):', flush=True)
+                    print(original.read_text(errors='replace')[-12000:], flush=True)
 
         save()
 
