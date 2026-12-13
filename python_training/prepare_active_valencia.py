@@ -159,6 +159,24 @@ def table(arc, name, kind):
     return result
 
 
+def ground_truth_distance(point, anchor):
+    """Match the available geometry without inventing a tag height.
+
+    For the official Valencia archive the tag points are x/y only. Use the
+    horizontal target expected by the deployed 2-D particle filter, NOT a
+    claimed three-dimensional propagation distance. Preserve full 3-D labels
+    when both input tables actually supply three coordinates.
+    """
+    point, anchor = np.asarray(point), np.asarray(anchor)
+    if point.shape not in ((2,), (3,)) or anchor.shape not in ((2,), (3,)):
+        raise ValueError('Unsupported ground-truth coordinate shape')
+    if not np.isfinite(point).all() or not np.isfinite(anchor).all():
+        raise ValueError('Nonfinite ground truth')
+    if point.shape == anchor.shape == (3,):
+        return float(np.linalg.norm(point-anchor)), 'euclidean_3d'
+    return float(np.linalg.norm(point[:2]-anchor[:2])), 'horizontal_xy'
+
+
 def validate_calibration(arc,names):
     values=defaultdict(list); rejected=Counter(); files=0
     for name in names:
@@ -213,7 +231,7 @@ def convert(archive,out,max_windows=1000):
             gt[kind]=table(arc,matches[0],kind)
         anchors,points=gt['anchors'],gt['points']
         print(f'Ground truth: anchor keys={sorted(map(str,anchors))}; points={len(points)}',flush=True)
-        dims=set()
+        dims=set(); target_geometries=set()
         print('Anchor geometry:', {str(k):v.tolist() for k,v in anchors.items()},flush=True)
         calibration=validate_calibration(arc,dw)
         print('DS-TWR calibration:',calibration,flush=True)
@@ -235,20 +253,24 @@ def convert(archive,out,max_windows=1000):
                 if a not in ANCHORS: continue
                 try:
                     anchor_xyz=lookup(anchors,scenario,a,'anchor')
-                    if point_xyz.shape!=anchor_xyz.shape: raise ValueError(f'Coordinate dimensions differ for {scenario}/A{a}/P{point}; no inferred height')
-                    z=measured_range(r); p=aligned_cir(r); y=float(np.linalg.norm(point_xyz-anchor_xyz))
+                    y, target_geometry = ground_truth_distance(point_xyz, anchor_xyz)
+                    z=measured_range(r); p=aligned_cir(r)
                     if not .03<y<100: raise ValueError('invalid truth')
                 except (ValueError,KeyError,TypeError,OverflowError) as e:
                     skips['invalid_packet:'+type(e).__name__+':'+str(e)[:100]]+=1;windows[a]=[];run_lengths[a]=0;continue
-                dims.add(len(point_xyz)); valid_packets[a]+=1; run_lengths[a]+=1
+                dims.add(2 if target_geometry=='horizontal_xy' else 3); target_geometries.add(target_geometry); valid_packets[a]+=1; run_lengths[a]+=1
                 w=windows[a];w.append(p)
                 if len(w)>8: del w[0]
                 if len(w)==8:
-                    row={'schema':'active-ufusepf-residual-v2','source':DOI,'session':'valencia-position-'+','.join(map(str,position)),'anchor':ANCHORS.index(a),'range_m':z,'truth_m':y,'cir_window':w.copy(),'source_file':name,'source_row':seq,'source_anchor':a,'source_point':point,'source_scenario':scenario}
+                    row={'schema':'active-ufusepf-residual-v2','source':DOI,'session':'valencia-position-'+','.join(map(str,position)),'anchor':ANCHORS.index(a),'range_m':z,'truth_m':y,'target_geometry':target_geometry,'cir_window':w.copy(),'source_file':name,'source_row':seq,'source_anchor':a,'source_point':point,'source_scenario':scenario}
                     dense[position].append(row)
                     if run_lengths[a]%8==0: groups[position].append(row)
             print(f'Valencia capture {i}/{len(captures)} | nonoverlap={sum(map(len,groups.values()))} | sliding={sum(map(len,dense.values()))}',flush=True)
     print(f'Valid packets per physical anchor: {dict(valid_packets)}; rejection counts: {dict(skips)}',flush=True)
+    if not valid_packets:
+        raise ValueError(f'No valid measured packets; first rejection categories: {dict(skips.most_common(8))}')
+    if len(target_geometries)!=1:
+        raise ValueError(f'Mixed target geometries in one training dataset: {sorted(target_geometries)}')
     stride=8
     try: mapping=assign(groups)
     except ValueError as e:
@@ -264,7 +286,7 @@ def convert(archive,out,max_windows=1000):
                 r['split']=s;f.write(json.dumps(r,separators=(',',':'),allow_nan=False)+'\n');counts[s,a]+=1
     if any(counts[s,a]<20 for s in SPLITS for a in range(3)): raise ValueError('Insufficient split windows')
     tmp.replace(out)
-    audit={'doi':DOI,'archive_md5':digest(archive),'archive_bytes':archive.stat().st_size,'chipset':'DW1000','anchors':list(ANCHORS),'source_files':len(captures),'counts':{f'{s}/A{a+1}':v for (s,a),v in counts.items()},'skips':dict(skips),'valid_packets_per_anchor':dict(valid_packets),'window_stride_packets':stride,'overlapping_windows':stride<8,'split':'position-disjoint, deterministic 50/25/25 target proportions; no model-based selection','positions_per_split':dict(Counter(mapping.values())),'geometry_dimensions':next(iter(dims)) if len(dims)==1 else sorted(dims),'ground_truth_key':'scenario + numeric ID; unscoped fallback only if table explicitly unscoped','calibration':calibration,'window':'8 ordered valid packets of same link in one capture, 128 measured samples from fractional FP; stride recorded separately; overlapping windows are not independent observations','scope':'external measured range correction; live hardware transfer not verified'}
+    audit={'doi':DOI,'archive_md5':digest(archive),'archive_bytes':archive.stat().st_size,'chipset':'DW1000','anchors':list(ANCHORS),'source_files':len(captures),'counts':{f'{s}/A{a+1}':v for (s,a),v in counts.items()},'skips':dict(skips),'valid_packets_per_anchor':dict(valid_packets),'window_stride_packets':stride,'overlapping_windows':stride<8,'split':'position-disjoint, deterministic 50/25/25 target proportions; no model-based selection','positions_per_split':dict(Counter(mapping.values())),'geometry_dimensions':next(iter(dims)) if len(dims)==1 else sorted(dims),'target_geometry':next(iter(target_geometries)),'target_geometry_note':'Horizontal x/y target for 2-D PF when tag height is unavailable; raw DS-TWR slant range remains measured, not projected. No inferred height.' if 'horizontal_xy' in target_geometries else '3-D Euclidean target from supplied coordinates','ground_truth_key':'scenario + numeric ID; unscoped fallback only if table explicitly unscoped','calibration':calibration,'window':'8 ordered valid packets of same link in one capture, 128 measured samples from fractional FP; stride recorded separately; overlapping windows are not independent observations','scope':'external measured range correction; live hardware transfer not verified'}
     out.with_suffix('.audit.json').write_text(json.dumps(audit,indent=2));print(json.dumps(audit,indent=2),flush=True)
 
 

@@ -13,9 +13,11 @@ def main():
             for i in range(3):
                 for k in range(20):
                     y=float(rng.uniform(1,6));bias=float(rng.uniform(-.2,.6));w=rng.random((8,128))*.1;w[:,0]+=1;w[:,10:30]+=max(bias,0)
-                    rows.append(dict(split=split,session=split,anchor_id=i,measured_m=y+bias,true_m=y,cir_window=w.tolist()))
+                    rows.append(dict(split=split,session=split,anchor_id=i,measured_m=y+bias,true_m=y,cir_window=w.tolist(),source="10.5281/zenodo.22690295",target_geometry="horizontal_xy"))
         data.write_text('\n'.join(map(json.dumps,rows))+'\n');out=p/'weights'
-        a.train([data],out,epochs=1,batch=16,device='cpu',smoke=True)
+        a.train([data],out,epochs=1,batch=16,device='cpu',smoke=True,source='valencia')
+        assert json.loads((out/'report.json').read_text())['target_geometry']=='horizontal_xy'
+        assert json.loads((out/'model.json').read_text())['target_geometry']=='horizontal_xy'
         c=torch.load(out/'checkpoint.pt',map_location='cpu',weights_only=True);nets=[a.PaperResidualCNN(500) for _ in range(2)];f=a.UncertaintyFusionNet(a.MIN_SCALE)
         for n,s in zip([*nets,f],c['networks']):n.load_state_dict(s);n.eval()
         rows=rows[-6:];expected=[]

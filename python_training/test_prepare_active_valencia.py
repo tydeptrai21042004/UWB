@@ -99,6 +99,37 @@ class TestValencia(unittest.TestCase):
                 anchors=v.table(a,'data/GroundTruth/anchors.csv','anchors')
                 self.assertNotEqual(anchors['lab',0].tolist(),anchors['corridor',0].tolist())
                 with self.assertRaises(ValueError): v.lookup(anchors,'unknown',0,'anchor')
+    def test_real_header_mixed_dimensions(self):
+        # Exact headers and anchor coordinates from the user's real log.
+        # Point positions and packet values are artificial regression fixtures.
+        with tempfile.TemporaryDirectory() as d:
+            z=Path(d)/'fixture.zip';out=Path(d)/'windows.jsonl'
+            geometry={'lab':[(-.56,2.042,1.5),(-.516,7.761,1.5),(8.02,2.013,1.),(8.029,7.779,1.5)],'corridor':[(-20,-.6,1.5),(-20,1.2,1.5),(40,-.6,1.5),(40,1.175,1.5)]}
+            positions=[(scene,base+i, (2+i*.3 if scene=='lab' else -10+i*2), (4 if scene=='lab' else .4)) for scene,base in [('lab',150),('corridor',1)] for i in range(12)]
+            with zipfile.ZipFile(z,'w',compression=zipfile.ZIP_DEFLATED) as a:
+                a.writestr('data/GroundTruth/anchors.csv','id,x,y,orientation,height,scenario\n'+''.join(f'{anc},{x},{y},0,{h},{scene}\n' for scene,coords in geometry.items() for anc,(x,y,h) in enumerate(coords)))
+                a.writestr('data/GroundTruth/points.csv','id,x,y,orientation,type\n'+''.join(f'{i},{x},{y},0,LOS\n' for scene,i,x,y in positions))
+                for dist in [1,2,4]: a.writestr(f'data/dw1000/calibration_anc0/serial_idA0_{dist}m.txt','\n'.join(json.dumps(packet(dist+.8,0)) for _ in range(8)))
+                for scene,i,x,y in positions:
+                    lines=[]
+                    for anc in (1,2,3):
+                        ax,ay,h=geometry[scene][anc]
+                        for j in range(20):
+                            r=packet(float(np.hypot(x-ax,y-ay))+.8,anc)
+                            r['Num']=j;r['CIR_R'][101]=j+1;lines.append(json.dumps(r))
+                    a.writestr(f'data/dw1000/{scene}/serial_id{i}.txt','\n'.join(lines))
+            v.convert(z,out)
+            audit=json.loads(out.with_suffix('.audit.json').read_text()); self.assertEqual(audit['target_geometry'],'horizontal_xy'); self.assertEqual(audit['geometry_dimensions'],2)
+            self.assertEqual(len(audit['counts']),9); self.assertGreaterEqual(min(audit['counts'].values()),20)
+            sessions={}
+            for line in out.read_text().splitlines():
+                r=json.loads(line);self.assertEqual(r['target_geometry'],'horizontal_xy'); self.assertEqual(sessions.setdefault(r['session'],r['split']),r['split']);self.assertAlmostEqual(r['range_m']-r['truth_m'],.8,places=2)
+                self.assertEqual(np.asarray(r['cir_window']).shape,(8,128))
+    def test_geometry_distance_policy(self):
+        self.assertEqual(v.ground_truth_distance([3,4],[0,0,12]),(5.0,'horizontal_xy'))
+        self.assertEqual(v.ground_truth_distance([3,4,12],[0,0,0]),(13.0,'euclidean_3d'))
+        with self.assertRaises(ValueError): v.ground_truth_distance([1],[0,0,0])
+
     def test_conflicting_same_scenario_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             z=Path(d)/'fixture.zip'

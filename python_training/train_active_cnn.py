@@ -95,10 +95,18 @@ def metrics(p,y):return {'mae_m':float(np.mean(abs(p-y))),'rmse_m':float(np.sqrt
 def train(paths,out,epochs=50,batch=128,seed=11,device=None,smoke=False,source="user",init=None,augment=0.,lr=.001):
     if epochs<1 or batch<2:raise ValueError('Positive epochs and batch >=2 required')
     torch.manual_seed(seed);np.random.seed(seed);random.seed(seed)
+    target_geometry=None
     if source=='valencia':
+        geometries=set()
         for path in paths:
             with Path(path).open() as f:
-                if any(json.loads(line).get('source')!='10.5281/zenodo.22690295' for line in f if line.strip()): raise ValueError('Expected Valencia source rows')
+                for line in f:
+                    if not line.strip(): continue
+                    row=json.loads(line)
+                    if row.get('source')!='10.5281/zenodo.22690295': raise ValueError('Expected Valencia source rows')
+                    geometries.add(row.get('target_geometry'))
+        if len(geometries)!=1 or not geometries.issubset({'horizontal_xy','euclidean_3d'}): raise ValueError('Expected one explicit Valencia target geometry; reconvert data with updated parser')
+        target_geometry=next(iter(geometries))
     device=device or ('cuda' if torch.cuda.is_available() else 'cpu');data,sessions=load(paths,augment,seed)
     x_train=data['train'].tensors[0]
     nets=[PaperResidualCNN(LENGTH,paper_input(x_train,i).mean(0,keepdim=True)).to(device) for i in range(2)]
@@ -139,9 +147,13 @@ def train(paths,out,epochs=50,batch=128,seed=11,device=None,smoke=False,source="
         print(f'fusion {ep+1}/{epochs} validation objective {score:.6f}',flush=True)
     fusion.load_state_dict(fs);fusion.eval();v=evaluate(nets,fusion,data['test'],device,prior,batch)
     report={'sessions':sessions,'counts':{k:len(v) for k,v in data.items()},'seed':seed,'epochs':epochs,'test':{k:metrics(v[:,i],v[:,3]) for k,i in [('raw',2),('cir',0),('variance',1),('fusion',4)]},'input_sha256':{str(p):hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},'scope':'held-out range correction; not trajectory accuracy','source':source,'smoke':smoke,'initial_checkpoint':str(init) if init else None,'augmentation_probability':augment,'learning_rate':lr}
+    if target_geometry is not None:
+        report['target_geometry']=target_geometry
+        if target_geometry=='horizontal_xy': report['scope']='held-out horizontal-distance correction; not physical 3-D range or trajectory accuracy'
     out=Path(out);out.mkdir(parents=True,exist_ok=True);prior=prior.cpu().tolist()
     torch.save({'networks':states+[fs],'prior':prior,'format':FORMAT},out/'checkpoint.pt')
     model={'format':FORMAT,'mode':'active','provenance':'synthetic-smoke' if smoke else ({'bregar':'measured-public-bregar','valencia':'measured-public-valencia','user':'measured-user-labelled'}[source]),'window':8,'samples':128,'length':LENGTH,'prior':prior,'min_scale_fraction':MIN_SCALE,'scale_m':SCALE_M,'networks':[tensors(n) for n in [*nets,fusion]]}
+    if target_geometry is not None: model['target_geometry']=target_geometry
     raw=json.dumps(model,separators=(',',':'),allow_nan=False).encode();(out/'model.json').write_bytes(raw);(out/'manifest.json').write_text(json.dumps({'format':FORMAT,'mode':'active','sha256':hashlib.sha256(raw).hexdigest(),'provenance':model['provenance']},indent=2));(out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return model
 
 if __name__=='__main__':
