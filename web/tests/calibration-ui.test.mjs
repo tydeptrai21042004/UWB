@@ -95,3 +95,18 @@ test('reverse directions never enter calibrated forward ring',async()=>{
   f.setHandler((_c,i,path)=>path==='/scan?run=1'?{ok:true}:path==='/batch'?{id:[0,1,2,4][i],boot:10+i,scan_seq:i===0?seq:0,scanning:i===0,reports:i===0&&seq>126?[{tx:1,seq:126,age_ms:0,samples:f.samples}]:[]}:f.ok(_c,i,path));
   await f.step();seq=127;await f.step();assert.equal(f.run('directedStats[6].successes'),1);assert.equal(f.run('rings.every(r=>!r.length)'),true);
 });
+
+test('zero scheduled CIR triggers explicit scan stop before direct pulse',async()=>{
+  const f=fixture();f.run('config.scheduler=true;resetBatch();');
+  f.setHandler((_c,i,path)=>path==='/batch'?{id:[0,1,2,4][i],boot:10+i,scan_seq:i===0?120:0,scanning:i===0,reports:[]}:f.ok(_c,i,path));
+  await f.step();f.advance(7100);await f.step();assert.equal(f.run('config.direct'),true);
+  const paths=f.requests.map(a=>a[2]);assert.ok(paths.indexOf('/scan?run=0')<paths.findIndex(p=>p.startsWith('/pulse')));assert.equal(f.run('radio[0].successes'),1);
+});
+test('direct fallback calibrates only genuine forward CIR and preserves minimum ring size',async()=>{
+  const f=fixture();f.run('config.scheduler=true;cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;referenceMode="empty";');
+  await f.run('enableDirect(config,()=>true,"test")');for(let i=0;i<30;i++)await f.step();assert.equal(f.run('Object.keys(bg).length'),6);assert.equal(f.run('cal'),null);assert.equal(f.run('rings.every(r=>r.length===0)'),true);
+});
+test('failed scan stop prevents direct radio transmission',async()=>{
+  const f=fixture();f.setHandler((_c,i,path)=>{if(path==='/scan?run=0')throw Error('timeout');return f.ok(_c,i,path);});
+  await assert.rejects(f.run('enableDirect(config,()=>true,"test")'),/timeout/);assert.equal(f.run('Boolean(config.direct)'),false);assert.equal(f.requests.some(a=>a[2].startsWith('/pulse')),false);
+});

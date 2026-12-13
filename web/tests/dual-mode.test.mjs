@@ -6,3 +6,16 @@ test('previous Tag demotes before promotion',async()=>{let f=fixture({startActiv
 test('wrong board ID prevents every mode write',async()=>{let f=fixture({wrongId:true});await f.switch('active');assert.equal(f.writes.length,0);assert.equal(f.elements.get('next').hidden,true);});
 test('old firmware refused',async()=>{let f=fixture({old:true});await f.switch('active');assert.equal(f.writes.length,0);assert.equal(f.elements.get('next').hidden,true);});
 test('partial switch does not enable tracking link',async()=>{let f=fixture({stuck:true});await f.switch('active');assert.equal(f.elements.get('next').hidden,true);assert.match(f.elements.get('status').textContent,/Not all boards switched/);});
+
+// Execute the Active page's actual role-discovery code with a mocked LAN.
+const activeSource=readFileSync(new URL('../public/active.js',import.meta.url),'utf8');
+function activeFixture({activeTag=null,denied=false}={}){
+  const ids=[0,1,2,4],ips=ids.map((_,i)=>'192.168.1.'+(10+i)),writes=[],store=new Map(),elements=new Map();
+  const boards=ids.map(id=>({id,mode:activeTag===null?'passive':'active',tag_id:activeTag??4,role:activeTag===null?'fixed':id===activeTag?'tag':'anchor'}));
+  const element=()=>({textContent:'',value:'',replaceChildren(){},append(){}});
+  const ctx=vm.createContext({document:{getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id)},createElement:element},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},AbortSignal,setTimeout:f=>f(),confirm:()=>!denied,fetch:async(url)=>{if(url==='/api/active-track')return {ok:true,json:async()=>({ready:true,provenance:'test'})};const u=new URL(url),i=ips.indexOf(u.hostname);if(u.pathname==='/mode'){const t=Number(u.searchParams.get('tag'));writes.push(ids[i]);Object.assign(boards[i],{mode:'active',tag_id:t,role:ids[i]===t?'tag':'anchor'});return {ok:true,json:async()=>({ok:true})};}return {ok:true,json:async()=>({...boards[i]})};}});
+  vm.runInContext(activeSource,ctx);return {run:code=>vm.runInContext(code,ctx),writes,boards,ips};
+}
+test('Active detects actual Tag despite stale saved selection and unordered IPs',async()=>{const f=activeFixture({activeTag:1});const result=await f.run('prepareActive(["192.168.1.13","192.168.1.11","192.168.1.10","192.168.1.12"],"192.168.1.13",0)');assert.equal(result.chosen,1);assert.deepEqual(Array.from(result.boards,b=>b.h.id),[0,1,2,4]);assert.equal(f.writes.length,0);});
+test('Active configures anchors before selected Tag using existing mode endpoint',async()=>{const f=activeFixture();const result=await f.run('prepareActive(["192.168.1.13","192.168.1.11","192.168.1.10","192.168.1.12"],"192.168.1.11",0)');assert.equal(result.chosen,1);assert.equal(f.writes.at(-1),1);assert.ok(f.boards.every(b=>b.mode==='active'&&b.tag_id===1));});
+test('Active mode changes require confirmation',async()=>{const f=activeFixture({denied:true});await assert.rejects(f.run('prepareActive(["192.168.1.10","192.168.1.11","192.168.1.12","192.168.1.13"],"192.168.1.13",0)'),/Chưa chuyển/);assert.equal(f.writes.length,0);});

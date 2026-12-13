@@ -5,7 +5,7 @@ $('tag').value=String(ids.includes(Number(localStorage.getItem(tagKey)))&&localS
 ids.forEach((id,i)=>{const l=document.createElement('label'),x=document.createElement('input');l.textContent=`ESP32 Node ${id} `;x.id='ip'+id;x.value=saved?.[i]||'';x.placeholder='192.168.1.100';x.oninput=()=>{$('next').hidden=true;};l.append(x);$('nodes').append(l);});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const valid=s=>/^(\d{1,3}\.){3}\d{1,3}$/.test(s)&&s.split('.').every(x=>+x<=255)&&(/^(10\.|192\.168\.)/.test(s)||(/^172\./.test(s)&&+s.split('.')[1]>=16&&+s.split('.')[1]<=31));
-async function req(ip,path,opt={}){const r=await fetch('http://'+ip+path,{cache:'no-store',signal:AbortSignal.timeout(2500),...opt});if(!r.ok)throw Error('HTTP '+r.status);return r.json();}
+async function req(ip,path,opt={}){const r=await fetch('http://'+ip+path,{cache:'no-store',signal:AbortSignal.timeout(5000),...opt});if(!r.ok)throw Error('HTTP '+r.status);return r.json();}
 function preview(){const tag=Number($('tag').value);$('role-preview').textContent=`Active: Node ${tag} = mobile Tag · Nodes ${ids.filter(x=>x!==tag).join(', ')} = fixed Anchors. Passive: all four fixed.`;}
 $('tag').onchange=()=>{preview();$('next').hidden=true;};preview();
 function matches(h,id,mode,tag){return h.id===id&&h.mode===mode&&h.tag_id===tag&&h.role===(mode==='passive'?'fixed':id===tag?'tag':'anchor');}
