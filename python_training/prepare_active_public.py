@@ -10,6 +10,22 @@ import requests
 URL='https://zenodo.org/records/8280736/files/data_set.zip?download=1'
 MD5='030cce5aadeab7b1b3dbd6901a49bfc2'
 DOI='10.5281/zenodo.8280736'
+FIELDS='TAG_ID ANCHOR_ID X_TAG Y_TAG Z_TAG X_ANCHOR Y_ANCHOR Z_ANCHOR NLOS RANGE FP_INDEX RSS RSS_FP FP_POINT1 FP_POINT2 FP_POINT3 STDEV_NOISE CIR_POWER MAX_NOISE RXPACC CHANNEL_NUMBER FRAME_LENGTH PREAMBLE_LENGTH BITRATE PRFR PREAMBLE_CODE CIR'.split()
+
+def header_layout(fields):
+    # Zenodo documents that RANGE is present in the data but omitted in the header.
+    # Only repair this specific known schema; do not guess arbitrary CSV layouts.
+    if 'TAG_ID' not in fields:raise ValueError('missing TAG_ID')
+    offset=fields.index('TAG_ID')
+    if offset not in (0,1):raise ValueError('unexpected leading columns')
+    prefix=fields[offset:]
+    missing=FIELDS[:9]+FIELDS[10:]
+    for expected,layout in ((FIELDS,'complete'),(missing,'range_header_omitted')):
+        # CIR may be represented by multiple header cells; only validate metadata.
+        metadata=expected[:-1]
+        if prefix[:len(metadata)]==metadata:
+            return offset,layout
+    raise ValueError('unknown metadata layout')
 
 def digest(path):
     h=hashlib.md5()
@@ -31,7 +47,7 @@ def download(cache):
 
 def packet(row,offset):
     # Documented order: TAG_ID, ANCHOR_ID, XYZ_TAG, XYZ_ANCHOR, NLOS, RANGE,
-    # FP_INDEX, ... PREAMBLE_CODE, CIR. Some versions have a leading unnamed field.
+    # FP_INDEX, ... PREAMBLE_CODE, CIR. RANGE may be omitted from the header only.
     r=row[offset:];z=float(r[9]);fp=float(r[10]);xyz=np.array([float(v) for v in r[2:8]])
     if r[8].strip().lower() not in ('true','false','0','1','0.0','1.0') or float(r[20])!=5:raise ValueError('unexpected NLOS/channel fields')
     truth=float(np.linalg.norm(xyz[:3]-xyz[3:]));
@@ -47,7 +63,7 @@ def packet(row,offset):
     return z,truth,(p/peak).tolist()
 
 def convert(archive,out,max_windows=3000):
-    counts=Counter();skips=Counter();files=0;out.parent.mkdir(parents=True,exist_ok=True);tmp=out.with_suffix('.part')
+    counts=Counter();skips=Counter();layouts=Counter();files=0;out.parent.mkdir(parents=True,exist_ok=True);tmp=out.with_suffix('.part')
     with zipfile.ZipFile(archive) as arc,tmp.open('w') as f:
         for name in sorted(arc.namelist()):
             m=re.search(r'(?:^|/)(?:location|environment)([0-3])/data/[^/]+/ch5_A([1-3])\.csv$',name,re.I)
@@ -58,25 +74,25 @@ def convert(archive,out,max_windows=3000):
             with arc.open(name) as raw:
                 stream=io.TextIOWrapper(raw,encoding='utf-8-sig',errors='strict');version=stream.readline();header=stream.readline();delim=';' if header.count(';')>header.count(',') else ','
                 fields=[v.strip().upper() for v in next(csv.reader([header],delimiter=delim))]
-                # Require a recognized header, rather than guessing an unknown file layout.
-                if 'TAG_ID' not in fields or 'FP_INDEX' not in fields or 'RANGE' not in fields:
-                    raise ValueError(f'Unknown source CSV header in {name}: {header[:200]}')
-                offset=fields.index('TAG_ID')
-                # The documented missing header field is a leading record index. Detect
-                # it only when the first value is numeric and the next fields are IDs.
+                try:offset,layout=header_layout(fields)
+                except ValueError as error:raise ValueError(f'Unknown source CSV header in {name}: {header[:300]}') from error
+                layouts[layout]+=1
                 for seq,row in enumerate(csv.reader(stream,delimiter=delim)):
                     if counts[split,anchor]>=max_windows:break
                     try:
-                        # Try documented header offset, then a single unlabelled leading index.
+                        # Retain the original supported row offsets. The missing
+                        # header does not remove or shift any actual row values.
                         try:z,y,c=packet(row,offset)
-                        except (ValueError,IndexError,TypeError):z,y,c=packet(row,offset+1)
+                        except (ValueError,IndexError,TypeError):
+                            if offset!=0 or not row or not re.fullmatch(r'\d+',row[0].strip()):raise
+                            z,y,c=packet(row,offset+1)
                     except (ValueError,IndexError,TypeError,OverflowError):skips['invalid_packet']+=1;window=[];continue
                     window.append(c)
                     if len(window)==8:
                         f.write(json.dumps({'schema':'active-ufusepf-residual-v2','source':DOI,'session':f'bregar-env{env}','split':split,'anchor':anchor,'range_m':z,'truth_m':y,'cir_window':window,'source_file':name,'source_row':seq},separators=(',',':'))+'\n');counts[split,anchor]+=1;window=[]
     if any(counts[s,i]<20 for s in ('train','val','test') for i in range(3)):
         raise ValueError(f'Insufficient compatible source windows: {dict(counts)}; skipped={dict(skips)}. No padding or fake measurements.')
-    tmp.replace(out);audit={'doi':DOI,'archive_md5':MD5,'source_files':files,'counts':{f'{s}/A{i+1}':v for (s,i),v in counts.items()},'skips':dict(skips),'split':'environment 0/1 train; 2 validation; 3 test','channel':5,'window':'8 sequential rows within one fixed point and link; 128 samples from fractional first path','scope':'external measured research pretraining; hardware transfer not verified'};out.with_suffix('.audit.json').write_text(json.dumps(audit,indent=2));print(json.dumps(audit,indent=2))
+    tmp.replace(out);audit={'doi':DOI,'archive_md5':MD5,'source_files':files,'counts':{f'{s}/A{i+1}':v for (s,i),v in counts.items()},'skips':dict(skips),'header_layouts':dict(layouts),'split':'environment 0/1 train; 2 validation; 3 test','channel':5,'window':'8 sequential rows within one fixed point and link; 128 samples from fractional first path','scope':'external measured research pretraining; hardware transfer not verified'};out.with_suffix('.audit.json').write_text(json.dumps(audit,indent=2));print(json.dumps(audit,indent=2))
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--cache',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--max-windows',type=int,default=3000);p.add_argument('--archive',type=Path);a=p.parse_args();convert(a.archive or download(a.cache),a.output,a.max_windows)
