@@ -135,7 +135,7 @@ function render(s) {
   state=s;const online=s.online||[],reachable=config?.health?config.health.filter(h=>h&&['ready','wrong mode','wrong ID'].includes(h.status)).length:online.length,links=s.links||[],hasPosition=validPoint(s.position);
   let [title,detail,tone]=statusDescription(s);if(hasPosition&&['fallback','hybrid'].includes(s.estimator)){title=s.estimator==='hybrid'?'Đang theo dõi · Kết hợp':'Đang theo dõi · Dự phòng';detail=s.execution==='browser'?'Định vị dự phòng trên trình duyệt.':'Định vị kết hợp các phép đo hợp lệ.';tone='warn';}put('status',title);put('status-detail',detail+(referenceMode==='occupied'&&!cal?' Experimental occupied-room reference: stationary people may be suppressed; accuracy unverified.':''));$('status-banner').dataset.tone=referenceMode==='occupied'&&tone==='good'?'warn':tone;
   put('position',hasPosition?s.position.map(fmt).join(', '):'—');put('position-note',hasPosition?'x, y · current estimate':'No current estimate');
-  put('unc',hasPosition?fmt(s.uncertainty_m):'—');put('links',(s.checked?links.length:'—')+' / 6');put('online',(s.checked?reachable:'—')+' / 4');
+  if(hasPosition&&$('passive-estimator').value==='classical'){put('status','Đang theo dõi · Phương sai CIR + PF');put('status-detail','Không CNN · chạy trên trình duyệt.');}if(hasPosition&&['robust-grid','residual-experimental'].includes(s.estimator)){put('status',s.estimator==='robust-grid'?'Đang theo dõi · Robust grid':'Đang theo dõi · Residual thử nghiệm');put('status-detail','Không CNN · ước lượng từ CIR thật; chưa xác nhận độ chính xác.');}put('unc',hasPosition?fmt(s.uncertainty_m):'—');put('links',(s.checked?links.length:'—')+' / 6');put('online',(s.checked?reachable:'—')+' / 4');
   width('link-meter',links.length/6*100);width('node-meter',reachable/4*100);
   put('node-note',s.checked?(config?.health?`${config.health.filter(h=>h?.status==='ready').length}/4 đúng Passive · ${config.health.filter(h=>h?.status==='wrong mode').length} sai chế độ`:(online.length===4?'All nodes reachable':`${4-online.length} unreachable`)):'Awaiting connection');
   put('last',validPoint(s.last_known)?`Last known: (${s.last_known.map(fmt).join(', ')}) m${lastAt!==null?' · '+new Date(lastAt).toLocaleTimeString():''}`:'No previous estimate');
@@ -173,7 +173,7 @@ function render(s) {
 
 function controls(){
   const active=Boolean(config);ids.forEach(id=>$('ip'+id).disabled=active||connecting);
-  $('tracking-profile').disabled=active||connecting;$('room-geometry').disabled=active||connecting;$('geometry-confirm').disabled=connecting||Boolean(cal);$('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
+  $('tracking-profile').disabled=active||connecting;$('acquisition').disabled=active||connecting;$('room-geometry').disabled=active||connecting;$('geometry-confirm').disabled=connecting||Boolean(cal);$('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
   put('connect-button',connecting?'Đang kết nối…':active?'Đã kết nối':'Kết nối');put('session-label',connecting?'Connecting':active?'Session active':'Disconnected');
   $('session-dot').className='dot'+(connecting?' pending':active?' active':'');pill($('connect-state'),connecting?'Connecting':active?'Active':'Idle',active?'good':connecting?'warn':'');
 }
@@ -219,7 +219,7 @@ async function enableDirect(c,current,reason){
   // Never mix manual pulses with an active autonomous scan.
   if(c.online.includes(0)){try{const ack=await node(c,0,'/scan?run=0','POST',2000);if(!ack.ok)throw Error('stop rejected');}catch(e){if(e.httpStatus!==404)throw e;}}
   else if(c.leaseAt){await sleep(Math.max(0,5500-(Date.now()-c.leaseAt)));}
-  await sleep(180);if(!current())return;
+  await sleep(5500);if(!current())return;const stopped=await node(c,0,'/batch','GET',2000);if(!current())return;if(stopped.scanning!==false)throw Error('Scheduler chưa dừng; không phát pulse trực tiếp');
   c.direct=true;c.directReason=reason;c.directIndex=0;c.directSince=Date.now();c.directSuccess=0;bg={};clearLive();resetBatch();resetRadio();
   if(cal){cal=pairs.map(()=>[]);calStartedAt=Date.now();calRadioPausedAt=0;calUntil=Date.now()+CAL_WINDOW_MS;}else referenceMode='none';
   calNotice='Chuyển sang thu CIR trực tiếp: '+reason+'. Không sử dụng dữ liệu giả.';
@@ -299,16 +299,17 @@ async function cycle(c){
   put('connection',online.length?`${online.length}/4 đúng Passive · ${c.direct?'Thu CIR trực tiếp':'Quét CIR tự động'}`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
   if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
   if(c.scheduler){
+    if(c.acquisition==='direct'&&!c.direct)await enableDirect(c,current,'Người dùng chọn thu tuần tự');
     if(!c.direct){
       c.scanTrialAt??=Date.now();
       try{await acquireBatch(c,current);c.scanErrors=0;}catch(e){if(!current())return;c.scanErrors=(c.scanErrors||0)+1;c.scanError=e.message;}
       if(!current())return;
       const lastGood=Math.max(c.scanTrialAt,...radio.map(r=>r.lastAt||0));
-      if(!cal&&!Object.keys(bg).length&&online.includes(0)&&Date.now()-lastGood>=SCAN_TRIAL_MS&&!c.directTried){c.directTried=true;await enableDirect(c,current,'Không nhận CIR trong 20 giây; thử thu trực tiếp');}
+      if((c.acquisition??'auto')==='auto'&&!cal&&!Object.keys(bg).length&&online.includes(0)&&Date.now()-lastGood>=SCAN_TRIAL_MS&&!c.directTried){c.directTried=true;await enableDirect(c,current,'Không nhận CIR trong 20 giây; thử thu trực tiếp');}
       if(!c.direct&&c.scanErrors>=2){c.leaseAt=0;calNotice='Đang khôi phục scheduler: '+c.scanError;}
     }
     if(c.direct){await directCycle(c,current);if(!current())return;
-      if(!cal&&!Object.keys(bg).length&&c.directIndex>=6&&Date.now()-c.directSince>=DIRECT_TRIAL_MS&&(c.directSuccess===0||Date.now()-Math.max(c.directSince,...radio.map(r=>r.lastAt||0))>=30000)){
+      if((c.acquisition??'auto')==='auto'&&!cal&&!Object.keys(bg).length&&c.directIndex>=6&&Date.now()-c.directSince>=DIRECT_TRIAL_MS&&(c.directSuccess===0||Date.now()-Math.max(c.directSince,...radio.map(r=>r.lastAt||0))>=30000)){
         c.direct=false;c.leaseAt=0;c.scanTrialAt=Date.now();c.scanErrors=0;resetBatch();resetRadio();calNotice='Thu trực tiếp không có CIR mới; quay lại scheduler. Kiểm tra DW1000 nếu vẫn không có mẫu.';
       }
     }
@@ -347,14 +348,14 @@ async function cycle(c){
   if(cal)s.status='calibrating';
   else if(!Object.keys(bg).length)s.status='uncalibrated';
   else{
-    const links=[];
+    const links=[],estimator=$('passive-estimator').value||'auto';
     for(let k=0;k<6;k++){
       const f=c.scheduler?pendingFrames[k]:frames[k]?{samples:frames[k],at:Date.now()}:null;
-      if(f&&bg[k]&&rings[k].length===RING_SAMPLES&&Date.now()-f.at<=OBS_MAX_MS)links.push({pair:k,profiles:[f.samples,bg[k][0],stats(rings[k])[1],bg[k][1]],...(c.scheduler?{quality:quality(k,f.at,Date.now())}:{})});
+      if(f&&bg[k]&&(estimator==='residual'||rings[k].length===RING_SAMPLES)&&Date.now()-f.at<=OBS_MAX_MS)links.push({pair:k,profiles:[f.samples,bg[k][0],estimator==='residual'?null:stats(rings[k])[1],bg[k][1]],...(c.scheduler?{quality:quality(k,f.at,Date.now())}:{})});
     }
     if(links.length>=3&&new Set(links.flatMap(l=>pairs[l.pair])).size>=3){
-      const payload={links,pf,tracking_profile:$('tracking-profile').value||'fast',...(c.scheduler?{method:$('pf-method').value,geometry}: {})};
-      let result;try{result=await api(payload,c.controller.signal,c.scheduler?Math.min(1800,...links.map(l=>OBS_MAX_MS-(Date.now()-pendingFrames[l.pair].at)-100)):1800);}catch(e){if(!current())return;const f=await import('/fallback.mjs');if(!current())return;result=f.localPassive({...payload,geometry});}if(!current())return;
+      const payload={links,pf,estimator,tracking_profile:$('tracking-profile').value||'fast',...(c.scheduler?{method:$('pf-method').value,geometry}: {})};
+      let result;try{if(estimator==='grid'||estimator==='residual'){const f=await import('/classical-position.mjs');result=f.passiveClassical({...payload,geometry},estimator);}else if(estimator==='classical'){const f=await import('/fallback.mjs');result=f.localPassive({...payload,geometry});}else result=await api(payload,c.controller.signal,c.scheduler?Math.min(1800,...links.map(l=>OBS_MAX_MS-(Date.now()-pendingFrames[l.pair].at)-100)):1800);}catch(e){if(!current())return;if(estimator!=='auto')throw e;const f=await import('/fallback.mjs');if(!current())return;result=f.localPassive({...payload,geometry});}if(!current())return;
       if(c.scheduler&&links.some(l=>!pendingFrames[l.pair]||Date.now()-pendingFrames[l.pair].at>OBS_MAX_MS)){for(const l of links)delete pendingFrames[l.pair];markGap();render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
       if(c.scheduler)for(const l of links)delete pendingFrames[l.pair];
       s={...s,...result,status:['normal','degraded'].includes(result.status)?result.status:'insufficient'};
@@ -388,7 +389,7 @@ $('connect').addEventListener('submit',async e=>{
     try{localStorage.setItem('uwb-node-ips-v1',JSON.stringify(ips.map(v=>v.slice(7))));}catch{}
     const custom=JSON.parse($('room-geometry').value);if(!Array.isArray(custom.anchors)||custom.anchors.length!==4||!custom.anchors.every(validPoint)||!Array.isArray(custom.bounds_xy)||custom.bounds_xy.length!==2||!custom.bounds_xy.every(b=>validPoint(b)&&b[0]<b[1]))throw Error('Invalid room geometry');const fallback=await import('/fallback.mjs');if(generation!==epoch)return;fallback.geometryCheck(custom.anchors,custom.bounds_xy,4);geometry={...custom,node_ids:ids};
     const m=await import('/device-mode.mjs');if(generation!==epoch)return;m.stopOtherTabs();let boards=await m.identify(ips,{alive:()=>generation===epoch});if(generation!==epoch)return;const tag=Number(localStorage.getItem('uwb-active-tag-id')??4),target=m.IDS.includes(tag)?tag:4;const changed=!boards.every(b=>m.matches(b.h,b.h.id,'passive',target));if(changed){if(!confirm('Chuyển cả bốn ESP32 sang Passive? Các thiết bị sẽ tự khởi động lại.'))throw Error('Chưa chuyển Passive.');boards=await m.synchronize(boards,'passive',target,{alive:()=>generation===epoch,report:t=>put('connection',t)});}if(generation!==epoch)return;m.saveConfiguration(boards,target,changed);ips=boards.map(b=>b.ip);boards.forEach(b=>$('ip'+b.h.id).value=b.ip.replace(/^http:\/\//,''));
-    config={ips,tag:target,controller:new AbortController(),online:ids.slice(),health:boards.map(b=>({...b.h,status:'ready',failures:0})),checked:true,healthAt:Date.now(),scheduler:true};CAL_SAMPLES=$('tracking-profile').value==='fast'?5:20;CAL_WINDOW_MS=CAL_SAMPLES===5?120000:240000;resetBatch();pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();
+    config={ips,tag:target,controller:new AbortController(),online:ids.slice(),health:boards.map(b=>({...b.h,status:'ready',failures:0})),checked:true,healthAt:Date.now(),scheduler:true,acquisition:$('acquisition').value||'auto'};CAL_SAMPLES=$('tracking-profile').value==='fast'?5:20;CAL_WINDOW_MS=CAL_SAMPLES===5?120000:240000;resetBatch();pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();
     connecting=false;controls();render({...base(),status:'acquiring'});put('connection','Checking devices. Grant local network access if prompted.');void run(config);
   }catch(e){if(generation!==epoch)return;connecting=false;controls();render({...base(),status:'error',runtime_error:e.message});put('connection',e.message);}
 });
@@ -418,6 +419,7 @@ $('download').addEventListener('click',()=>{const {pf:ignored,...snapshot}=state
 $('capture-start').addEventListener('click',()=>{try{if(localCapture)throw Error('Stop current recording first');if(!config?.scheduler||config.direct||cal||Object.keys(bg).length!==6||referenceMode!=='empty')throw Error('Recording requires scheduled acquisition and all six empty-room calibrations');const session=$('capture-session').value.trim(),split=$('capture-split').value,x=Number($('capture-x').value),y=Number($('capture-y').value);if(!session||!$('capture-x').value||!$('capture-y').value||!Number.isFinite(x)||!Number.isFinite(y)||x<geometry.bounds_xy[0][0]||x>geometry.bounds_xy[0][1]||y<geometry.bounds_xy[1][0]||y>geometry.bounds_xy[1][1])throw Error('Enter measured ground truth within room bounds');if(captureFrames.some(f=>f.session===session&&f.split!==split))throw Error('Session cannot cross dataset splits');if(captureFrames.length&&(JSON.stringify(geometry)!==JSON.stringify(captureGeometry)||JSON.stringify(bg)!==JSON.stringify(captureBackground)))throw Error('Geometry/background changed. Export current file and reload before starting another recording.');captureGeometry=JSON.parse(JSON.stringify(geometry));captureBackground=JSON.parse(JSON.stringify(bg));localCapture={session,split,truth:[x,y],started:Date.now()};capturePending={};put('capture-status','Recording fixed point. Hold position until Stop. Waiting for eight new profiles per link.');}catch(e){put('capture-status',e.message);}});
 $('capture-stop').addEventListener('click',()=>{localCapture=null;capturePending={};put('capture-status',`${captureFrames.length} complete labelled observations; stopped`);});
 $('capture-export').addEventListener('click',()=>{if(!captureFrames.length)return;localCapture=null;capturePending={};const t=captureFrames[0].time_s,payload={schema:'ufusepf-replay-v1',source:'User-labelled ESP32 passive recording',case:'local',geometry:captureGeometry,grid_ns:Array.from({length:128},(_,i)=>i*1e9/998.4e6),frames:captureFrames.map(f=>({...f,time_s:f.time_s-t}))};const url=URL.createObjectURL(new Blob([JSON.stringify(payload)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='passive_local_recording.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);put('capture-status',`Exported ${captureFrames.length} complete labelled observations`);});
+$('passive-estimator').addEventListener('change',()=>{++epoch;pf=null;pendingFrames={};markGap();});
 $('pf-method').addEventListener('change',()=>{pf=null;pendingFrames={};markGap();});
 $('refresh-model').addEventListener('click',()=>{if(!config&&!connecting)void refreshModel();});
 new ResizeObserver(()=>draw(state)).observe($('map'));

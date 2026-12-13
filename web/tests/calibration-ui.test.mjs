@@ -18,7 +18,7 @@ function fixture(){
   // Replace the real timer implementation through the sandbox setTimeout global.
   ctx.setTimeout=(resolve,ms)=>{now+=ms;resolve();};
   const samples=Array(128).fill(5);
-  const ok=(_c,i,path)=>path==='/health'?{id:[0,1,2,4][i],mode:'passive',tag_id:4,role:'fixed'}:path.startsWith('/cir')?{samples}:{ok:true};
+  const ok=(_c,i,path)=>path==='/health'?{id:[0,1,2,4][i],mode:'passive',tag_id:4,role:'fixed'}:path.startsWith('/cir')?{samples}:path==='/batch'?{scanning:false}:{ok:true};
   handler=ok;
   return {run,requests,ok,samples,writes,removals,setHandler:f=>handler=f,step:()=>run('cycle(config)'),advance:ms=>{now+=ms},snapshot:()=>captured};
 }
@@ -98,7 +98,7 @@ test('reverse directions never enter calibrated forward ring',async()=>{
 
 test('zero scheduled CIR triggers explicit scan stop before direct pulse',async()=>{
   const f=fixture();f.run('config.scheduler=true;config.tag=4;resetBatch();');
-  f.setHandler((_c,i,path)=>path==='/batch'?{id:[0,1,2,4][i],boot:10+i,scan_seq:i===0?120:0,scanning:i===0,reports:[]}:f.ok(_c,i,path));
+  let scanning=false;f.setHandler((_c,i,path)=>{if(path.startsWith('/scan?')){scanning=path.endsWith('1');return {ok:true};}return path==='/batch'?{id:[0,1,2,4][i],boot:10+i,scan_seq:i===0?120:0,scanning:i===0&&scanning,reports:[]}:f.ok(_c,i,path);});
   await f.step();f.advance(20100);await f.step();assert.equal(f.run('config.direct'),true);
   const paths=f.requests.map(a=>a[2]);assert.ok(paths.indexOf('/scan?run=0')<paths.findIndex(p=>p.startsWith('/pulse')));assert.equal(f.run('radio[0].successes'),1);
 });
