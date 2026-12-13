@@ -31,6 +31,6 @@ export function evaluate(body,isReplay=false,load=getModel,infer=predict){
     if(!o)continue;
     const a=g.anchors;links.push({i,j,id:IDS[i]+'–'+IDS[j],tof_ns:o.delay+Math.hypot(a[i][0]-a[j][0],a[i][1]-a[j][1])/C,scale_ns:o.scale,cir_weight:o.weights[0],quality:q,source:o.source,reason:o.reason});
   }
-  return {...passiveResult(links,g,body.pf,isReplay&&Number.isFinite(body.replay_ms)&&body.replay_ms>=0?body.replay_ms:Date.now()),model:m?{method:m.method,provenance:m.provenance}:null,method,replay:isReplay,execution:'server'};
+  return {...passiveResult(links,g,body.pf,isReplay&&Number.isFinite(body.replay_ms)&&body.replay_ms>=0?body.replay_ms:Date.now(),isReplay?undefined:body.tracking_profile),model:m?{method:m.method,provenance:m.provenance}:null,method,replay:isReplay,execution:'server'};
 }
 export function info(){try{let m=getModel();return {ready:true,method:m.method,provenance:m.provenance,geometry};}catch(e){return {ready:false,error:e.code==='ENOENT'?'No exported model. Publish web/weights/js/model.json and manifest.json.':e.message,geometry};}}

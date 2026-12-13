@@ -17,10 +17,11 @@ export function evaluateActive(body,load,predict){
   let o=null,reason='model unavailable';
   if(m){try{if(!Array.isArray(l.cir_window)||l.cir_window.length!==8||!l.cir_window.every(validVec))throw Error('CNN needs eight genuine CIR profiles');
     const z=predict(m,l.cir_window,l.range_m);const far=Math.max(...[b[0][0],b[0][1]].flatMap(x=>[b[1][0],b[1][1]].map(y=>Math.hypot(x-a[l.anchor][0],y-a[l.anchor][1]))));
-    if(!Number.isFinite(z.distance_m)||z.distance_m<=0||!Number.isFinite(z.scale_m)||z.scale_m<=0||(mode==='auto'&&(z.distance_m>far+1||z.scale_m>1.5)))throw Error('Unreliable CNN output');o={...z,source:'cnn'};
+    const raw=activeRaw(l);
+    if(!Number.isFinite(z.distance_m)||z.distance_m<=0||!Number.isFinite(z.scale_m)||z.scale_m<=0||(mode==='auto'&&(z.distance_m>far+1||z.scale_m>1.5||(body.tracking_profile==='stable'&&Math.abs(z.distance_m-raw.distance_m)>Math.max(.65,3*raw.scale_m)))))throw Error('Unreliable CNN output');o={...z,source:'cnn'};
   }catch(e){if(mode==='cnn')throw e;reason=e.message;}}
   if(!o)o={...activeRaw(l),reason:mode==='raw'?'manual baseline':reason};
   links.push({i:l.anchor,...o,quality:body.link_adaptive?l.quality??1:1});
  }
- return {...activeResult(links,a,b,body.pf),execution:'server'};
+ return {...activeResult(links,a,b,body.pf,body.tracking_profile),execution:'server'};
 }

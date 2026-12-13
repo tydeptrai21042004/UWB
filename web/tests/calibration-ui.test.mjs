@@ -18,7 +18,7 @@ function fixture(){
   // Replace the real timer implementation through the sandbox setTimeout global.
   ctx.setTimeout=(resolve,ms)=>{now+=ms;resolve();};
   const samples=Array(128).fill(5);
-  const ok=(_c,i,path)=>path==='/health'?{id:[0,1,2,4][i],mode:'passive'}:path.startsWith('/cir')?{samples}:{ok:true};
+  const ok=(_c,i,path)=>path==='/health'?{id:[0,1,2,4][i],mode:'passive',tag_id:4,role:'fixed'}:path.startsWith('/cir')?{samples}:{ok:true};
   handler=ok;
   return {run,requests,ok,samples,writes,removals,setHandler:f=>handler=f,step:()=>run('cycle(config)'),advance:ms=>{now+=ms},snapshot:()=>captured};
 }
@@ -83,7 +83,7 @@ test('all 404 responses cannot fabricate calibration or inference',async()=>{
 });
 test('coordinator batch deduplicates frames, retains ring after misses, and counts scheduled slots',async()=>{
   const f=fixture();let seq=120,report=true;
-  f.run('config.scheduler=true; resetBatch();');
+  f.run('config.scheduler=true;config.tag=4; resetBatch();');
   f.setHandler((_c,i,path)=>{if(path==='/scan?run=1')return {ok:true};if(path==='/batch')return {id:[0,1,2,4][i],boot:123+i,scan_seq:i===0?seq:0,scanning:i===0,reports:i===1&&report?[{tx:0,seq:120,age_ms:0,samples:f.samples}]:[]};return f.ok(_c,i,path);});
   await f.step();seq=121;await f.step();assert.equal(f.run('rings[0].length'),1);assert.equal(f.run('directedStats[0].successes'),1);
   await f.step();assert.equal(f.run('rings[0].length'),1);report=false;seq=133;await f.step();assert.equal(f.run('rings[0].length'),1);assert.equal(f.run('directedStats[0].attempts'),2);
@@ -91,22 +91,26 @@ test('coordinator batch deduplicates frames, retains ring after misses, and coun
 });
 test('reverse directions never enter calibrated forward ring',async()=>{
   const f=fixture();let seq=120;
-  f.run('config.scheduler=true;resetBatch();');
+  f.run('config.scheduler=true;config.tag=4;resetBatch();');
   f.setHandler((_c,i,path)=>path==='/scan?run=1'?{ok:true}:path==='/batch'?{id:[0,1,2,4][i],boot:10+i,scan_seq:i===0?seq:0,scanning:i===0,reports:i===0&&seq>126?[{tx:1,seq:126,age_ms:0,samples:f.samples}]:[]}:f.ok(_c,i,path));
   await f.step();seq=127;await f.step();assert.equal(f.run('directedStats[6].successes'),1);assert.equal(f.run('rings.every(r=>!r.length)'),true);
 });
 
 test('zero scheduled CIR triggers explicit scan stop before direct pulse',async()=>{
-  const f=fixture();f.run('config.scheduler=true;resetBatch();');
+  const f=fixture();f.run('config.scheduler=true;config.tag=4;resetBatch();');
   f.setHandler((_c,i,path)=>path==='/batch'?{id:[0,1,2,4][i],boot:10+i,scan_seq:i===0?120:0,scanning:i===0,reports:[]}:f.ok(_c,i,path));
   await f.step();f.advance(7100);await f.step();assert.equal(f.run('config.direct'),true);
   const paths=f.requests.map(a=>a[2]);assert.ok(paths.indexOf('/scan?run=0')<paths.findIndex(p=>p.startsWith('/pulse')));assert.equal(f.run('radio[0].successes'),1);
 });
 test('direct fallback calibrates only genuine forward CIR and preserves minimum ring size',async()=>{
-  const f=fixture();f.run('config.scheduler=true;cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;referenceMode="empty";');
+  const f=fixture();f.run('config.scheduler=true;config.tag=4;cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;referenceMode="empty";');
   await f.run('enableDirect(config,()=>true,"test")');for(let i=0;i<30;i++)await f.step();assert.equal(f.run('Object.keys(bg).length'),6);assert.equal(f.run('cal'),null);assert.equal(f.run('rings.every(r=>r.length===0)'),true);
 });
 test('failed scan stop prevents direct radio transmission',async()=>{
   const f=fixture();f.setHandler((_c,i,path)=>{if(path==='/scan?run=0')throw Error('timeout');return f.ok(_c,i,path);});
   await assert.rejects(f.run('enableDirect(config,()=>true,"test")'),/timeout/);assert.equal(f.run('Boolean(config.direct)'),false);assert.equal(f.requests.some(a=>a[2].startsWith('/pulse')),false);
 });
+
+test('wrong mode is reported separately and no pulse or calibration starts',async()=>{const f=fixture();f.run('config.scheduler=true;config.tag=4;config.checked=false;');f.setHandler((_c,i,path)=>path==='/health'?{id:[0,1,2,4][i],mode:'active',tag_id:4,role:i===3?'tag':'anchor'}:f.ok(_c,i,path));await f.step();assert.equal(f.run('config.health.filter(h=>h.status==="wrong mode").length'),4);assert.equal(f.run('config.online.length'),0);f.run('startCalibration("empty")');assert.equal(f.run('cal'),null);assert.equal(f.requests.some(a=>a[2].startsWith('/pulse')||a[2].startsWith('/scan')),false);});
+test('health failures pause calibration rather than attempting nonexistent links',async()=>{const f=fixture();f.run('config.scheduler=true;config.tag=4;config.checked=false;config.health=ids.map(id=>({id,mode:"passive",tag_id:4,role:"fixed",status:"ready",failures:0}));cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;');f.setHandler(()=>{throw Error('timeout');});await f.step();assert.equal(f.run('config.health.every(h=>h.status==="retrying")'),true);assert.equal(f.run('calPausedAt>0'),true);assert.equal(f.requests.some(a=>a[2].startsWith('/pulse')),false);f.advance(5001);await f.step();f.advance(5001);await f.step();assert.equal(f.run('config.health.every(h=>h.status==="disconnected")'),true);});
+test('stable baseline trims extreme samples without altering genuine source profiles',()=>{const f=fixture();assert.equal(f.run('backgroundStats([...Array.from({length:19},()=>Array(128).fill(5)),Array(128).fill(900)])[0][0]'),5);});
