@@ -11,6 +11,7 @@ from uwb_tracking.data import UWBData, geometry_tof, export_standard_mat, load_u
 BASE = 'https://www.research-collection.ethz.ch'
 FILES = {'UWBDefaultCH4.pkl': ('24f2ca95-1832-43fc-aff5-052fdb223a06', 47.49),
          'ViconDefaultCH4.pkl': ('eeb78105-40c1-45cb-9b2f-1b89bae551a0', 28.38)}
+CAPS = {'UWBDefaultCH4.pkl':65_000_000,'ViconDefaultCH4.pkl':40_000_000}
 IDS = (0, 1, 2, 4)
 TS = 1e9 / (2 * 4 * 124.8e6)
 # All grid coordinates are inside every packet's measured positive-delay support.
@@ -28,7 +29,7 @@ def acquire(cache):
     result = {}
     for name,(uid,mb) in FILES.items():
         dst = cache/name
-        if dst.exists() and old.get(name,{}).get('sha256') == sha(dst) and 0.8*mb*1e6 < dst.stat().st_size < 1.3*mb*1e6:
+        if dst.exists() and old.get(name,{}).get('sha256') == sha(dst) and 0.8*mb*1e6 < dst.stat().st_size < min(1.3*mb*1e6,CAPS[name]):
             print('Cached verified:',dst,flush=True)
         else:
             tmp = dst.with_suffix('.part')
@@ -39,9 +40,16 @@ def acquire(cache):
                         with requests.get(url,stream=True,timeout=(20,120)) as r:
                             r.raise_for_status()
                             if 'text/html' in r.headers.get('Content-Type','').lower(): raise ValueError('HTML instead of dataset')
+                            total=int(r.headers.get('Content-Length') or 0)
+                            if total>CAPS[name]: raise ValueError('ETH file exceeds byte cap')
+                            received=0
                             with tmp.open('wb') as f:
                                 for chunk in r.iter_content(1024*1024):
-                                    if chunk: f.write(chunk)
+                                    if not chunk: continue
+                                    received+=len(chunk)
+                                    if received>CAPS[name]: raise ValueError('ETH file exceeds byte cap')
+                                    f.write(chunk)
+                                    print(f'{name}: {received/1e6:.2f} MB downloaded',flush=True)
                         size=tmp.stat().st_size
                         if not .8*mb*1e6 < size < 1.3*mb*1e6: raise ValueError(f'unexpected size {size}')
                         tmp.replace(dst); break
