@@ -45,7 +45,7 @@ const stats = rows => {
   return [mean, mean.map((m,i) => rows.reduce((s,r) => s+(r[i]-m)**2,0)/rows.length)];
 };
 function backgroundStats(rows){if(rows.length<10)return stats(rows);const n=rows.length,cut=Math.floor(n*.1);const cols=Array.from({length:128},(_,i)=>rows.map(r=>r[i]).sort((a,b)=>a-b).slice(cut,n-cut));const mean=cols.map(r=>r.reduce((a,b)=>a+b,0)/r.length);return [mean,cols.map((r,i)=>r.reduce((a,b)=>a+(b-mean[i])**2,0)/r.length)];}
-function readyRadio(c){return !c?.scheduler||(c.online?.length===4&&(c.health?.every(h=>h?.status==='ready')??true)&&radioSnapshot().filter(r=>r.recent>=1).length>=3);}
+function readyRadio(c){return !c?.scheduler||(!c.radioBlocked&&c.online?.length===4&&(c.health?.every(h=>h?.status==='ready')??true)&&radioSnapshot().filter(r=>r.recent>=1).length>=3);}
 const key = () => 'ufusepf-background-scheduler-v2:'+JSON.stringify([geometry,config.ips]);
 const validPoint = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
 const validSamples = a => Array.isArray(a) && a.length===128 && a.every(x=>Number.isFinite(x)&&x>=0&&x<=1e6) && a.some(x=>x>0);
@@ -132,10 +132,10 @@ function renderModel(){
   const message=m?.error||'';put('error',message);$('error').hidden=!message;
 }
 function render(s) {
-  state=s;const online=s.online||[],reachable=config?.health?config.health.filter(h=>h&&['ready','wrong mode','wrong ID'].includes(h.status)).length:online.length,links=s.links||[],hasPosition=validPoint(s.position);
+  state=s;if($('radio-readiness')){const recent=(s.radio||[]).filter(r=>r.recent>0).length;put('radio-readiness',`${recent}/6 link có CIR gần đây · ${s.calibrated_links??0}/6 đã hiệu chuẩn`);if($('radio-next'))put('radio-next',recent<3?'Chưa đủ link thật. Dừng tracking và mở Kiểm tra radio; không kéo dài hiệu chuẩn.':(s.calibrated_links??0)<3?'Có tín hiệu. Hiệu chuẩn phòng trống khi đã xác nhận hình học.':'Chờ phép đo mới phù hợp thuật toán đã chọn.');}const online=s.online||[],reachable=config?.health?config.health.filter(h=>h&&['ready','wrong mode','wrong ID'].includes(h.status)).length:online.length,links=s.links||[],hasPosition=validPoint(s.position);
   let [title,detail,tone]=statusDescription(s);if(hasPosition&&['fallback','hybrid'].includes(s.estimator)){title=s.estimator==='hybrid'?'Đang theo dõi · Kết hợp':'Đang theo dõi · Dự phòng';detail=s.execution==='browser'?'Định vị dự phòng trên trình duyệt.':'Định vị kết hợp các phép đo hợp lệ.';tone='warn';}put('status',title);put('status-detail',detail+(referenceMode==='occupied'&&!cal?' Experimental occupied-room reference: stationary people may be suppressed; accuracy unverified.':''));$('status-banner').dataset.tone=referenceMode==='occupied'&&tone==='good'?'warn':tone;
   put('position',hasPosition?s.position.map(fmt).join(', '):'—');put('position-note',hasPosition?'x, y · current estimate':'No current estimate');
-  if(hasPosition&&$('passive-estimator').value==='classical'){put('status','Đang theo dõi · Phương sai CIR + PF');put('status-detail','Không CNN · chạy trên trình duyệt.');}if(hasPosition&&['robust-grid','residual-experimental'].includes(s.estimator)){put('status',s.estimator==='robust-grid'?'Đang theo dõi · Robust grid':'Đang theo dõi · Residual thử nghiệm');put('status-detail','Không CNN · ước lượng từ CIR thật; chưa xác nhận độ chính xác.');}put('unc',hasPosition?fmt(s.uncertainty_m):'—');put('links',(s.checked?links.length:'—')+' / 6');put('online',(s.checked?reachable:'—')+' / 4');
+  if(hasPosition&&$('passive-estimator').value==='classical'){put('status','Đang theo dõi · Phương sai CIR + PF');put('status-detail','Không CNN · chạy trên trình duyệt.');}if(hasPosition&&['robust-grid','residual-experimental','residual-grid-experimental'].includes(s.estimator)){put('status',s.estimator==='robust-grid'?'Đang theo dõi · Robust grid':'Đang theo dõi · Residual thử nghiệm');put('status-detail','Không CNN · ước lượng từ CIR thật; chưa xác nhận độ chính xác.');}put('unc',hasPosition?fmt(s.uncertainty_m):'—');put('links',(s.checked?links.length:'—')+' / 6');put('online',(s.checked?reachable:'—')+' / 4');
   width('link-meter',links.length/6*100);width('node-meter',reachable/4*100);
   put('node-note',s.checked?(config?.health?`${config.health.filter(h=>h?.status==='ready').length}/4 đúng Passive · ${config.health.filter(h=>h?.status==='wrong mode').length} sai chế độ`:(online.length===4?'All nodes reachable':`${4-online.length} unreachable`)):'Awaiting connection');
   put('last',validPoint(s.last_known)?`Last known: (${s.last_known.map(fmt).join(', ')}) m${lastAt!==null?' · '+new Date(lastAt).toLocaleTimeString():''}`:'No previous estimate');
@@ -156,7 +156,7 @@ function render(s) {
   const validated=(s.radio||[]).filter(r=>r.recent>=LINK_TEST_SAMPLES).length;const available=(s.radio||[]).filter(r=>r.recent>=1).length;
   const seen=(s.radio||[]).filter(r=>r.successes>0).length;
   if(config?.scheduler){put('acquisition-mode',config.direct?'Thu CIR trực tiếp · '+config.directReason:'Quét tự động Node 0');put('node-radio-summary',(config.radioHealth||[]).map(x=>`Node ${x.id}: TX done ${x.tx_done}, TX timeout ${x.tx_timeout}, RX frames ${x.rx_frames}, CIR failures ${x.cir_fail}`).join('\n')+'\n'+Object.entries(config.batchErrors||{}).map(([id,e])=>`Node ${id}: ${e}`).join('\n'));put('directed-summary',(config.direct?directed.slice(0,6):directed).map(([tx,rx],i)=>{const r=directedStats[i];return `${tx} → ${rx}: ${r.successes}/${r.attempts} · ${r.at&&Date.now()-r.at<=3000?'fresh':'waiting/stale'}`;}).join('\n'));}
-  put('radio-summary',`Có CIR gần đây: ${available}/6 · Ổn định (3 mẫu/45 giây): ${validated}/6 · Đã từng nhận: ${seen}/6. Hiệu chuẩn cần 3 link có CIR gần đây; theo dõi vẫn cần 8 mẫu mới/link.`);
+  put('radio-summary',`Có CIR gần đây: ${available}/6 · Ổn định (3 mẫu/45 giây): ${validated}/6 · Đã từng nhận: ${seen}/6. Hiệu chuẩn cần 3 link có CIR gần đây; CNN/phương sai cần 8 mẫu mới/link, residual cần 1 CIR mới + nền.`);
   put('cal-notice',calPausedAt&&cal?'Tạm dừng hiệu chuẩn: đang khôi phục kết nối.':calRadioPausedAt&&cal?'Tạm dừng bộ đếm: đang tìm lại CIR thật.':cal?`Time remaining: ${Math.max(0,Math.ceil((calUntil-Date.now())/1000))} s. Failed attempts do not erase accepted samples.`:calNotice||'');
   const counts=linkIds.map((id,i)=>bg[i]?CAL_SAMPLES:Math.min(CAL_SAMPLES,s.calibration_progress?.[id]||0));
   const complete=counts.filter(v=>v===CAL_SAMPLES).length,total=counts.reduce((a,b)=>a+b,0),pct=Math.round(total/(pairs.length*CAL_SAMPLES)*100);
@@ -203,8 +203,9 @@ async function acquire(c,k,current,deadline=Infinity){
     if(Date.now()>=pollUntil)break;
     try{const r=await node(c,j,`/cir?seq=${requested}&tx=${ids[i]}`,'GET',Math.min(remaining(),pollUntil-Date.now()));
       return validSamples(r.samples)?{samples:r.samples}:{error:'CIR: invalid samples'};
-    }catch(e){if(e.httpStatus!==404)return {error:errorLabel('CIR',e)};misses++;}
+    }catch(e){if(e.httpStatus!==404){if(!c.scheduler)return {error:errorLabel('CIR',e)};break;}misses++;}
   }
+  if(current()&&remaining()>0&&c.scheduler){try{const b=await node(c,j,'/batch','GET',Math.min(700,remaining()));const r=b.id===ids[j]&&b.reports?.find(r=>r.tx===ids[i]&&r.seq===requested&&Number.isFinite(r.age_ms)&&r.age_ms>=0&&r.age_ms<=OBS_MAX_MS&&validSamples(r.samples));if(r)return {samples:r.samples,age_ms:r.age_ms};}catch{}}
   return {error:misses?'CIR: no matching frame (404)':'CIR: polling deadline expired'};
 }
 function acceptFrame(k,samples,at){
@@ -220,7 +221,7 @@ async function enableDirect(c,current,reason){
   if(c.online.includes(0)){try{const ack=await node(c,0,'/scan?run=0','POST',2000);if(!ack.ok)throw Error('stop rejected');}catch(e){if(e.httpStatus!==404)throw e;}}
   else if(c.leaseAt){await sleep(Math.max(0,5500-(Date.now()-c.leaseAt)));}
   await sleep(5500);if(!current())return;const stopped=await node(c,0,'/batch','GET',2000);if(!current())return;if(stopped.scanning!==false)throw Error('Scheduler chưa dừng; không phát pulse trực tiếp');
-  c.direct=true;c.directReason=reason;c.directIndex=0;c.directSince=Date.now();c.directSuccess=0;bg={};clearLive();resetBatch();resetRadio();
+  c.direct=true;c.directReason=reason;c.directIndex=0;c.directCooldown={};c.directFailures={};c.directSince=Date.now();c.directSuccess=0;bg={};clearLive();resetBatch();resetRadio();
   if(cal){cal=pairs.map(()=>[]);calStartedAt=Date.now();calRadioPausedAt=0;calUntil=Date.now()+CAL_WINDOW_MS;}else referenceMode='none';
   calNotice='Chuyển sang thu CIR trực tiếp: '+reason+'. Không sử dụng dữ liệu giả.';
 }
@@ -229,10 +230,14 @@ async function directCycle(c,current){
   const k=c.directIndex++%6,[i,j]=pairs[k],r=radio[k];
   if(!c.online.includes(ids[i])||!c.online.includes(ids[j])){r.error='Endpoint offline';return;}
   if(cal&&bg[k])return;
+  if((c.directCooldown?.[k]??0)>Date.now()){r.error='Tạm nghỉ link lỗi; sẽ tự thử lại';return;}
   r.attempts++;const d=directedStats[k];d.attempts++;
   const at=Date.now();const result=await acquire(c,k,current,cal&&!calRadioPausedAt?calUntil:Infinity);if(!current())return;
   d.recent.push({seq,ok:Boolean(result.samples)});if(d.recent.length>20)d.recent.shift();
-  if(result.samples){c.directSuccess=(c.directSuccess||0)+1;d.successes++;d.at=Date.now();acceptFrame(k,result.samples,Date.now());}else{r.error=result.error;}
+  if(result.samples){c.directFailures[k]=0;c.directSuccess=(c.directSuccess||0)+1;d.successes++;d.at=Date.now()-(result.age_ms??0);acceptFrame(k,result.samples,d.at);}else{r.error=result.error;c.directFailures[k]=(c.directFailures[k]||0)+1;if(c.directFailures[k]>=3){c.directCooldown[k]=Date.now()+5000;c.directFailures[k]=0;
+    if(current()){try{const b=await node(c,i,'/batch','GET',700);if(b.id===ids[i]){c.radioHealth=(c.radioHealth||[]).filter(x=>x.id!==b.id);c.radioHealth.push(b);}}catch{}}}}
+  // Avoid rapid manual retransmissions on a struggling radio; no concurrent scheduler.
+  if(!result.samples)await sleep(250);
   for(let j=0;j<6;j++){trimRing(j,Date.now());if(pendingFrames[j]&&Date.now()-pendingFrames[j].at>OBS_MAX_MS)delete pendingFrames[j];}
   await sleep(45);
 }
@@ -244,6 +249,15 @@ async function acquireBatch(c,current){
   c.radioHealth=results.filter(Boolean);
   const coordinator=results[0];if(!coordinator||!Number.isInteger(coordinator.scan_seq)||!coordinator.scanning)throw Error('Coordinator scan unavailable; checking direct radio acquisition');
   for(let i=0;i<4;i++){let b=results[i];if(!b)continue;if(b.id!==ids[i]||!Number.isInteger(b.boot)||!Array.isArray(b.reports))throw Error('Invalid batch / outdated firmware');if(batchBoot[i]!==undefined&&batchBoot[i]!==b.boot){bg={};finishCalibration('ESP32 restarted. Recalibrate.');referenceMode='none';clearLive();resetBatch();resetRadio();throw Error('ESP32 restarted. Start a new background calibration.');}batchBoot[i]=b.boot;}
+  const prev=c.scanCounter;
+  c.scanCounter={boot:coordinator.boot,done:coordinator.tx_done,timeout:coordinator.tx_timeout};
+  if(!prev||prev.boot!==coordinator.boot||!Number.isFinite(prev.done)||!Number.isFinite(prev.timeout)||!Number.isFinite(coordinator.tx_done)||!Number.isFinite(coordinator.tx_timeout)||coordinator.tx_done<prev.done||coordinator.tx_timeout<prev.timeout||coordinator.tx_done>prev.done)c.scanTimeoutStreak=0;
+  else c.scanTimeoutStreak=(c.scanTimeoutStreak||0)+coordinator.tx_timeout-prev.timeout;
+  if(c.scanTimeoutStreak>=10){
+    c.radioBlocked=true;c.leaseAt=0;clearLive();calNotice='Node 0: ít nhất 10 TX timeout liên tiếp theo bộ đếm, không có TX done. Dừng scheduler, mở Kiểm tra radio.';
+    try{const ack=await node(c,0,'/scan?run=0','POST',2000);if(!ack.ok)throw Error('stop not acknowledged');}catch{calNotice+=' Không xác nhận lệnh dừng; không gia hạn lease, chờ lease hết hạn.';}if(!current())return;
+    throw Error(calNotice);
+  }
   const n=coordinator.scan_seq;
   if(scanNext!==null&&n<scanNext){bg={};finishCalibration('Radio schedule restarted. Recalibrate.');referenceMode='none';clearLive();resetBatch();resetRadio();throw Error('Radio schedule restarted. Recalibrate.');}
   if(scanStart===null){scanStart=n;scanNext=n;return;}
@@ -299,11 +313,13 @@ async function cycle(c){
   put('connection',online.length?`${online.length}/4 đúng Passive · ${c.direct?'Thu CIR trực tiếp':'Quét CIR tự động'}`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
   if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
   if(c.scheduler){
+    if(c.radioBlocked){if(cal)finishCalibration(calNotice);render({...base(online,true),status:'error',runtime_error:calNotice,updatedAt:Date.now()});return;}
     if(c.acquisition==='direct'&&!c.direct)await enableDirect(c,current,'Người dùng chọn thu tuần tự');
     if(!c.direct){
       c.scanTrialAt??=Date.now();
       try{await acquireBatch(c,current);c.scanErrors=0;}catch(e){if(!current())return;c.scanErrors=(c.scanErrors||0)+1;c.scanError=e.message;}
       if(!current())return;
+      if(c.radioBlocked){if(cal)finishCalibration(calNotice);render({...base(online,true),status:'error',runtime_error:calNotice,updatedAt:Date.now()});return;}
       const lastGood=Math.max(c.scanTrialAt,...radio.map(r=>r.lastAt||0));
       if((c.acquisition??'auto')==='auto'&&!cal&&!Object.keys(bg).length&&online.includes(0)&&Date.now()-lastGood>=SCAN_TRIAL_MS&&!c.directTried){c.directTried=true;await enableDirect(c,current,'Không nhận CIR trong 20 giây; thử thu trực tiếp');}
       if(!c.direct&&c.scanErrors>=2){c.leaseAt=0;calNotice='Đang khôi phục scheduler: '+c.scanError;}
@@ -350,12 +366,13 @@ async function cycle(c){
   else{
     const links=[],estimator=$('passive-estimator').value||'auto';
     for(let k=0;k<6;k++){
+      if(c.scheduler)trimRing(k,Date.now());
       const f=c.scheduler?pendingFrames[k]:frames[k]?{samples:frames[k],at:Date.now()}:null;
-      if(f&&bg[k]&&(estimator==='residual'||rings[k].length===RING_SAMPLES)&&Date.now()-f.at<=OBS_MAX_MS)links.push({pair:k,profiles:[f.samples,bg[k][0],estimator==='residual'?null:stats(rings[k])[1],bg[k][1]],...(c.scheduler?{quality:quality(k,f.at,Date.now())}:{})});
+      if(f&&bg[k]&&(['residual','residual-grid'].includes(estimator)||rings[k].length===RING_SAMPLES)&&Date.now()-f.at<=OBS_MAX_MS)links.push({pair:k,profiles:[f.samples,bg[k][0],['residual','residual-grid'].includes(estimator)?null:stats(rings[k])[1],bg[k][1]],...(c.scheduler?{quality:quality(k,f.at,Date.now())}:{})});
     }
     if(links.length>=3&&new Set(links.flatMap(l=>pairs[l.pair])).size>=3){
       const payload={links,pf,estimator,tracking_profile:$('tracking-profile').value||'fast',...(c.scheduler?{method:$('pf-method').value,geometry}: {})};
-      let result;try{if(estimator==='grid'||estimator==='residual'){const f=await import('/classical-position.mjs');result=f.passiveClassical({...payload,geometry},estimator);}else if(estimator==='classical'){const f=await import('/fallback.mjs');result=f.localPassive({...payload,geometry});}else result=await api(payload,c.controller.signal,c.scheduler?Math.min(1800,...links.map(l=>OBS_MAX_MS-(Date.now()-pendingFrames[l.pair].at)-100)):1800);}catch(e){if(!current())return;if(estimator!=='auto')throw e;const f=await import('/fallback.mjs');if(!current())return;result=f.localPassive({...payload,geometry});}if(!current())return;
+      let result;try{if(['grid','residual','residual-grid'].includes(estimator)){const f=await import('/classical-position.mjs');result=f.passiveClassical({...payload,geometry},estimator);}else if(estimator==='classical'){const f=await import('/fallback.mjs');result=f.localPassive({...payload,geometry});}else result=await api(payload,c.controller.signal,c.scheduler?Math.min(1800,...links.map(l=>OBS_MAX_MS-(Date.now()-pendingFrames[l.pair].at)-100)):1800);}catch(e){if(!current())return;if(estimator!=='auto')throw e;const f=await import('/fallback.mjs');if(!current())return;result=f.localPassive({...payload,geometry});}if(!current())return;
       if(c.scheduler&&links.some(l=>!pendingFrames[l.pair]||Date.now()-pendingFrames[l.pair].at>OBS_MAX_MS)){for(const l of links)delete pendingFrames[l.pair];markGap();render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
       if(c.scheduler)for(const l of links)delete pendingFrames[l.pair];
       s={...s,...result,status:['normal','degraded'].includes(result.status)?result.status:'insufficient'};
@@ -389,7 +406,7 @@ $('connect').addEventListener('submit',async e=>{
     try{localStorage.setItem('uwb-node-ips-v1',JSON.stringify(ips.map(v=>v.slice(7))));}catch{}
     const custom=JSON.parse($('room-geometry').value);if(!Array.isArray(custom.anchors)||custom.anchors.length!==4||!custom.anchors.every(validPoint)||!Array.isArray(custom.bounds_xy)||custom.bounds_xy.length!==2||!custom.bounds_xy.every(b=>validPoint(b)&&b[0]<b[1]))throw Error('Invalid room geometry');const fallback=await import('/fallback.mjs');if(generation!==epoch)return;fallback.geometryCheck(custom.anchors,custom.bounds_xy,4);geometry={...custom,node_ids:ids};
     const m=await import('/device-mode.mjs');if(generation!==epoch)return;m.stopOtherTabs();let boards=await m.identify(ips,{alive:()=>generation===epoch});if(generation!==epoch)return;const tag=Number(localStorage.getItem('uwb-active-tag-id')??4),target=m.IDS.includes(tag)?tag:4;const changed=!boards.every(b=>m.matches(b.h,b.h.id,'passive',target));if(changed){if(!confirm('Chuyển cả bốn ESP32 sang Passive? Các thiết bị sẽ tự khởi động lại.'))throw Error('Chưa chuyển Passive.');boards=await m.synchronize(boards,'passive',target,{alive:()=>generation===epoch,report:t=>put('connection',t)});}if(generation!==epoch)return;m.saveConfiguration(boards,target,changed);ips=boards.map(b=>b.ip);boards.forEach(b=>$('ip'+b.h.id).value=b.ip.replace(/^http:\/\//,''));
-    config={ips,tag:target,controller:new AbortController(),online:ids.slice(),health:boards.map(b=>({...b.h,status:'ready',failures:0})),checked:true,healthAt:Date.now(),scheduler:true,acquisition:$('acquisition').value||'auto'};CAL_SAMPLES=$('tracking-profile').value==='fast'?5:20;CAL_WINDOW_MS=CAL_SAMPLES===5?120000:240000;resetBatch();pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();
+    config={ips,tag:target,controller:new AbortController(),online:ids.slice(),health:boards.map(b=>({...b.h,status:'ready',failures:0})),checked:true,healthAt:Date.now(),scheduler:true,acquisition:$('acquisition').value||'direct'};CAL_SAMPLES=$('tracking-profile').value==='fast'?5:20;CAL_WINDOW_MS=CAL_SAMPLES===5?120000:240000;resetBatch();pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();
     connecting=false;controls();render({...base(),status:'acquiring'});put('connection','Checking devices. Grant local network access if prompted.');void run(config);
   }catch(e){if(generation!==epoch)return;connecting=false;controls();render({...base(),status:'error',runtime_error:e.message});put('connection',e.message);}
 });

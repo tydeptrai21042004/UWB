@@ -10,3 +10,21 @@ test('batch recovery is sequence-specific, stale reports rejected',async()=>{let
 test('counter deltas reject reboot and invalid CIR',()=>{assert.equal(delta({boot:1},{boot:2}),null);assert.equal(delta({boot:1,rx_frames:4},{boot:1,rx_frames:9}).rx_frames,5);assert.equal(validCIR(Array(128).fill(0)),false);});
 test('raw robust grid works without CNN, no position with missing anchor',()=>{const a=[[0,0],[3,0],[3,3]],p=[1.1,1.4],body={anchors:a,bounds:[[0,3],[0,3]],links:a.map((v,i)=>({anchor:i,range_m:Math.hypot(v[0]-p[0],v[1]-p[1])}))};let r=activeGrid(body);assert.ok(Math.hypot(r.position[0]-p[0],r.position[1]-p[1])<.02);assert.equal(r.uncertainty_m,null);assert.equal(activeGrid({...body,links:body.links.slice(0,2)}).position,null);});
 test('single-CIR residual does not invent data and rejects unchanged background',()=>{const g={anchors:[[0,0],[3,0],[3,3],[0,3]],bounds_xy:[[0,3],[0,3]]},mean=Array(128).fill(10),v=Array(128).fill(0);assert.equal(residualDelay(mean,mean,v,g,0),null);const cur=mean.slice();cur[3]=cur[4]=30;assert.ok(residualDelay(cur,mean,v,g,0));const r=passiveClassical({geometry:g,links:[{pair:0,profiles:[cur,mean,null,v]}]},'residual');assert.equal(r.position,null);});
+
+import {assessNode,schedulerEligible,summarizeDirect,rangeStats} from '../public/radio-health.mjs';
+test('TX timeout is separate from connectivity and zero CIR failures is not a pass',()=>{
+ assert.equal(assessNode({tx_done:0,tx_timeout:161,rx_frames:0,cir_fail:0}).code,'tx-failed');
+ assert.equal(assessNode({tx_done:0,tx_timeout:0,rx_frames:0,cir_fail:0}).code,'idle');
+ assert.equal(assessNode(null).code,'unknown');
+});
+test('guided baseline skips scheduler when radio counters do not confirm transmission',async()=>{
+ const {d,calls}=mock();const r=await d.guided({attempts:1,allowScheduler:true});assert.equal(r.skipped,true);assert.equal(r.baseline.rows.length,12);assert.ok(!calls.some(x=>x[1]==='/scan?run=1'));assert.ok(r.baseline.rows.every(x=>x.tx_delta!==null));
+});
+test('scheduler eligibility requires successful transmission and CIR from each node',()=>{
+ const result={deltas:Object.fromEntries(ids.map(id=>[id,{tx_done:1,tx_timeout:0}])),rows:ids.map(tx=>({tx,ok:true}))};assert.equal(schedulerEligible(result,ids),true);result.deltas[0].tx_timeout=1;assert.equal(schedulerEligible(result,ids),false);
+});
+test('range stats use median and MAD; untested directions do not look like failures',()=>{
+ assert.equal(rangeStats([1,1,1,99]).median,1);assert.equal(rangeStats([]).n,0);assert.equal(rangeStats([1]).sd,null);const x=summarizeDirect([{tx:0,rx:1,ack:true,ok:false}],[[0,1],[1,0]]);assert.equal(x[0].accepted,1);assert.equal(x[0].valid,0);assert.equal(x[1].attempts,0);
+});
+test('robust grid rejects inconsistent ranging instead of showing a false position',()=>{const a=[[0,0],[3,0],[3,3]],body={anchors:a,bounds:[[0,3],[0,3]],links:a.map((v,i)=>({anchor:i,range_m:80}))};assert.equal(activeGrid(body).position,null);});
+test('residual grid requires three genuine reflected observations, no fabricated variance',()=>{const g={anchors:[[0,0],[3,0],[3,3],[0,3]],bounds_xy:[[0,3],[0,3]]},mean=Array(128).fill(10),v=Array(128).fill(0);const r=passiveClassical({geometry:g,links:[{pair:0,profiles:[mean,mean,null,v]}]},'residual-grid');assert.equal(r.position,null);assert.equal(r.estimator,'residual-grid-experimental');});
