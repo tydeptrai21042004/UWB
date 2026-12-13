@@ -40,3 +40,6 @@
 .live-demo .active-grid #status{padding:10px;background:#eef5f5;border-radius:8px;margin:10px 0}
 @media(min-width:1000px){.live-demo .active-grid{grid-template-columns:minmax(0,1.7fr) minmax(280px,1fr)}.live-demo .active-grid>details:last-child{grid-column:1/-1}}
 @media(max-width:760px){.live-demo .map-stage{height:clamp(280px,72vw,430px)}.demo-details{padding:10px}.live-demo .metrics{gap:8px}.demo-nav .button{flex:1 1 45%}}
+
+/* Visual geometry controls */
+.geometry-editor{display:grid;gap:10px;margin:12px 0}.geo-dims{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.geo-actions,.geo-nodes{display:flex;gap:7px;flex-wrap:wrap}.geometry-editor svg{width:100%;max-height:320px;display:block;cursor:crosshair;border:1px solid #b8cbd9;border-radius:10px;background:#f7fafc;touch-action:manipulation}.geometry-editor svg[aria-disabled=true]{cursor:default;opacity:.7}.geo-nodes button[aria-pressed=true]{background:#0d9488;color:white;border-color:#0d9488}.geometry-editor input{min-width:0;width:100%}textarea[hidden]{display:none!important}
