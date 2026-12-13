@@ -108,15 +108,15 @@ function draw(s) {
 
 function statusDescription(s) {
   const names={
-    idle:['Not connected','Connect the four ESP32 nodes to start acquisition.','neutral'],
+    idle:['Chưa kết nối','Kết nối thiết bị để bắt đầu.','neutral'],
     connecting:['Connecting','Checking the inference backend and preparing device acquisition.','neutral'],
     acquiring:['Checking devices','Waiting for the first acquisition cycle.','neutral'],
-    normal:['Normal tracking','Six valid links are contributing to the current estimate.','good'],
-    degraded:['Degraded tracking',`${s.links?.length||0} valid links are contributing. Some observations are unavailable.`,'warn'],
-    calibrating:['Background calibration',referenceMode==='occupied'?'Experimental occupied-room reference. Keep occupants still during capture; they may become part of the background.':'Keep the room empty. Collecting five valid CIR samples per link.','warn'],
+    normal:['Đang theo dõi','Định vị từ các tín hiệu UWB hợp lệ.','good'],
+    degraded:['Đang theo dõi · Giảm tín hiệu',`${s.links?.length||0}/6 liên kết hợp lệ.`,'warn'],
+    calibrating:['Đang hiệu chuẩn',referenceMode==='occupied'?'Experimental occupied-room reference. Keep occupants still during capture; they may become part of the background.':'Keep the room empty. Collecting five valid CIR samples per link.','warn'],
     uncalibrated:['Radio link validation','Choose empty-room calibration or an experimental occupied-room reference. Check CIR errors if samples do not arrive.','neutral'],
     weights:['Model unavailable','Upload valid trained JavaScript weights to enable inference.','warn'],
-    insufficient:['Insufficient fresh observations','At least three valid links are needed. Check node connectivity and calibration.','warn'],
+    insufficient:['Chưa đủ tín hiệu','Kiểm tra kết nối và hiệu chuẩn.','warn'],
     stale:['Waiting for a fresh estimate','The previous estimate has expired; no current position is shown.','warn'],
     error:['Connection / inference error',s.runtime_error||'Acquisition or inference failed. Retrying while connected.','bad']
   };return names[s.status]||names.insufficient;
@@ -124,13 +124,13 @@ function statusDescription(s) {
 function renderModel(){
   const m=modelInfo, ready=Boolean(m?.ready), synthetic=ready&&m.provenance==='synthetic';
   const banner=$('model-ready');banner.dataset.tone=ready?(synthetic?'warn':'good'):m?'bad':'neutral';
-  put('model-ready',ready?(synthetic?'Synthetic diagnostic weights — not measured validation':'Trained weights loaded'):m?'Model not ready':'Checking model…');
+  put('model-ready',ready?(synthetic?'Synthetic diagnostic weights — not measured validation':'Trained weights loaded'):m?'CNN chưa sẵn sàng · có dự phòng':'Checking model…');
   put('model',ready?m.method||'U-FusePF':'—');put('provenance',ready?m.provenance||'Unspecified':'—');
   const message=m?.error||'';put('error',message);$('error').hidden=!message;
 }
 function render(s) {
   state=s;const online=s.online||[],links=s.links||[],hasPosition=validPoint(s.position);
-  const [title,detail,tone]=statusDescription(s);put('status',title);put('status-detail',detail+(referenceMode==='occupied'&&!cal?' Experimental occupied-room reference: stationary people may be suppressed; accuracy unverified.':''));$('status-banner').dataset.tone=referenceMode==='occupied'&&tone==='good'?'warn':tone;
+  let [title,detail,tone]=statusDescription(s);if(hasPosition&&['fallback','hybrid'].includes(s.estimator)){title=s.estimator==='hybrid'?'Đang theo dõi · Kết hợp':'Đang theo dõi · Dự phòng';detail=s.execution==='browser'?'Định vị dự phòng trên trình duyệt.':'Định vị kết hợp các phép đo hợp lệ.';tone='warn';}put('status',title);put('status-detail',detail+(referenceMode==='occupied'&&!cal?' Experimental occupied-room reference: stationary people may be suppressed; accuracy unverified.':''));$('status-banner').dataset.tone=referenceMode==='occupied'&&tone==='good'?'warn':tone;
   put('position',hasPosition?s.position.map(fmt).join(', '):'—');put('position-note',hasPosition?'x, y · current estimate':'No current estimate');
   put('unc',hasPosition?fmt(s.uncertainty_m):'—');put('links',(s.checked?links.length:'—')+' / 6');put('online',(s.checked?online.length:'—')+' / 4');
   width('link-meter',links.length/6*100);width('node-meter',online.length/4*100);
@@ -145,7 +145,7 @@ function render(s) {
   linkIds.forEach((id,i)=>{
     const l=links.find(v=>v.id===id),row=observationRows[i],r=s.radio?.[i];
     row.tof.textContent=l?fmt(l.tof_ns):'—';row.scale.textContent=l?fmt(l.scale_ns):'—';
-    const label=l?'Valid estimate':r?.paused?'Calibrated / paused':r?.error?r.error:r?.recent>=LINK_TEST_SAMPLES?'CIR validated':r?.recent?`CIR ${r.recent}/${LINK_TEST_SAMPLES}`:r?.lastAt?'CIR stale':s.checked?'Awaiting CIR':'Pending';
+    const label=l?(l.source==='classical'?'Classical fallback':'CNN estimate'):r?.paused?'Calibrated / paused':r?.error?r.error:r?.recent>=LINK_TEST_SAMPLES?'CIR validated':r?.recent?`CIR ${r.recent}/${LINK_TEST_SAMPLES}`:r?.lastAt?'CIR stale':s.checked?'Awaiting CIR':'Pending';
     pill(row.badge,label,l||r?.paused||(!r?.error&&r?.recent>=LINK_TEST_SAMPLES)?'good':r?.error?'bad':r?.recent?'warn':'');
     if(r&&r.attempts&&!l&&!r.paused)row.badge.textContent+=` · ${r.successes}/${r.attempts} OK`;
     row.badge.title=r?`${r.successes}/${r.attempts} successful captures; ${r.error||'no latest error'}`:'';
@@ -171,7 +171,7 @@ function render(s) {
 function controls(){
   const active=Boolean(config);ids.forEach(id=>$('ip'+id).disabled=active||connecting);
   $('room-geometry').disabled=active||connecting;$('geometry-confirm').disabled=active||connecting;$('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
-  put('connect-button',connecting?'Connecting…':active?'Connected':'Connect nodes');put('session-label',connecting?'Connecting':active?'Session active':'Disconnected');
+  put('connect-button',connecting?'Đang kết nối…':active?'Đã kết nối':'Kết nối');put('session-label',connecting?'Connecting':active?'Session active':'Disconnected');
   $('session-dot').className='dot'+(connecting?' pending':active?' active':'');pill($('connect-state'),connecting?'Connecting':active?'Active':'Idle',active?'good':connecting?'warn':'');
 }
 function ip(value) {
@@ -232,9 +232,9 @@ async function acquireBatch(c,current){
   if(localCapture&&Object.keys(capturePending).length===6){const fs=Object.values(capturePending),times=fs.map(f=>f.at);if(Math.max(...times)-Math.min(...times)<=OBS_MAX_MS&&Date.now()-Math.min(...times)<=OBS_MAX_MS){captureFrames.push({time_s:Date.now()/1000,truth:localCapture.truth,session:localCapture.session,split:localCapture.split,links:Array.from({length:6},(_,pair)=>({pair,profiles:capturePending[pair].profiles}))});capturePending={};put('capture-status',`${captureFrames.length} complete labelled observations`);}else for(const k of Object.keys(capturePending))if(Date.now()-capturePending[k].at>OBS_MAX_MS)delete capturePending[k];}
   for(let k=0;k<6;k++){radio[k].attempts=directedStats[k].attempts;radio[k].successes=directedStats[k].successes;trimRing(k,Date.now());if(!radio[k].lastAt||Date.now()-radio[k].lastAt>3000)radio[k].error='No recent scheduled CIR';if(pendingFrames[k]&&Date.now()-pendingFrames[k].at>OBS_MAX_MS)delete pendingFrames[k];}
 }
-async function api(body,signal){
+async function api(body,signal,budget=1800){
   const opts=body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
-  opts.signal=signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000);
+  opts.signal=signal?AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.floor(budget)))]):AbortSignal.timeout(Math.max(1,Math.floor(budget)));
   const r=await fetch('/api/track',opts);let data;try{data=await r.json();}catch{throw Error(`Inference API returned an invalid response (HTTP ${r.status}).`);}
   if(!r.ok)throw Error(data.error||`Inference API unavailable (HTTP ${r.status}).`);return data;
 }
@@ -291,7 +291,6 @@ async function cycle(c){
   let s=base(online,true);s.updatedAt=Date.now();
   if(cal)s.status='calibrating';
   else if(!Object.keys(bg).length)s.status='uncalibrated';
-  else if(!modelInfo?.ready)s.status='weights';
   else{
     const links=[];
     for(let k=0;k<6;k++){
@@ -299,7 +298,9 @@ async function cycle(c){
       if(f&&bg[k]&&rings[k].length===RING_SAMPLES&&Date.now()-f.at<=OBS_MAX_MS)links.push({pair:k,profiles:[f.samples,bg[k][0],stats(rings[k])[1],bg[k][1]],...(c.scheduler?{quality:quality(k,f.at,Date.now())}:{})});
     }
     if(links.length>=3&&new Set(links.flatMap(l=>pairs[l.pair])).size>=3){
-      const result=await api({links,pf,...(c.scheduler?{method:$('pf-method').value,geometry}: {})},c.controller.signal);if(!current())return;
+      const payload={links,pf,...(c.scheduler?{method:$('pf-method').value,geometry}: {})};
+      let result;try{result=await api(payload,c.controller.signal,c.scheduler?Math.min(1800,...links.map(l=>OBS_MAX_MS-(Date.now()-pendingFrames[l.pair].at)-100)):1800);}catch(e){if(!current())return;const f=await import('/fallback.mjs');if(!current())return;result=f.localPassive({...payload,geometry});}if(!current())return;
+      if(c.scheduler&&links.some(l=>!pendingFrames[l.pair]||Date.now()-pendingFrames[l.pair].at>OBS_MAX_MS)){for(const l of links)delete pendingFrames[l.pair];markGap();render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
       if(c.scheduler)for(const l of links)delete pendingFrames[l.pair];
       s={...s,...result,status:['normal','degraded'].includes(result.status)?result.status:'insufficient'};
       if(validPoint(s.position)){pf=s.pf;last=s.position;lastAt=Date.now();history.push(last);if(history.length>1000)history.shift();s.last_known=last;s.last_age_s=0;}else{s.position=null;s.uncertainty_m=null;}
@@ -328,10 +329,9 @@ $('connect').addEventListener('submit',async e=>{
   catch(e){put('connection',e.message);return;}
   connecting=true;const generation=++epoch;++modelRequest;controls();render({...base(),status:'connecting'});
   try{
-    const m=await api();if(generation!==epoch)return;modelInfo=m;geometry=m.geometry;
-    if(!geometry?.anchors||!geometry?.bounds_xy)throw Error('The inference API did not return room geometry.');
+    try{modelInfo=await api();}catch(e){modelInfo={ready:false,error:e.message};}if(generation!==epoch)return;
     try{localStorage.setItem('uwb-node-ips-v1',JSON.stringify(ips.map(v=>v.slice(7))));}catch{}
-    if(!$('geometry-confirm').checked)throw Error('Confirm the measured physical node coordinates before connecting');const custom=JSON.parse($('room-geometry').value);if(!Array.isArray(custom.anchors)||custom.anchors.length!==4||!custom.anchors.every(validPoint)||!Array.isArray(custom.bounds_xy)||custom.bounds_xy.length!==2||!custom.bounds_xy.every(b=>validPoint(b)&&b[0]<b[1]))throw Error('Invalid room geometry');geometry={...custom,node_ids:ids};
+    if(!$('geometry-confirm').checked)throw Error('Confirm the measured physical node coordinates before connecting');const custom=JSON.parse($('room-geometry').value);if(!Array.isArray(custom.anchors)||custom.anchors.length!==4||!custom.anchors.every(validPoint)||!Array.isArray(custom.bounds_xy)||custom.bounds_xy.length!==2||!custom.bounds_xy.every(b=>validPoint(b)&&b[0]<b[1]))throw Error('Invalid room geometry');const fallback=await import('/fallback.mjs');if(generation!==epoch)return;fallback.geometryCheck(custom.anchors,custom.bounds_xy,4);geometry={...custom,node_ids:ids};
     config={ips,controller:new AbortController(),online:[],checked:false,scheduler:true};resetBatch();pf=null;history=[];last=null;lastAt=null;bg={};rings=pairs.map(()=>[]);cal=null;calUntil=0;calNotice='';referenceMode='none';resetRadio();
     connecting=false;controls();render({...base(),status:'acquiring'});put('connection','Checking devices. Grant local network access if prompted.');void run(config);
   }catch(e){if(generation!==epoch)return;connecting=false;controls();render({...base(),status:'error',runtime_error:e.message});put('connection',e.message);}

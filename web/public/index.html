@@ -1,82 +1,73 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+
+<html lang="vi">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#102b39">
-  <meta name="description" content="Đồ án tốt nghiệp của Trần Trung Kiên – Hệ thống phát hiện và theo dõi người bằng radar UWB đa tĩnh">
-  <title>U-FusePF | Đồ án tốt nghiệp – Trần Trung Kiên</title>
-  <link rel="stylesheet" href="/style.css?v=role3">
-  <script src="/app.js?v=demo4" defer></script>
-</head>
-<body>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport"/>
+<meta content="#102b39" name="theme-color"/>
+<meta content="Đồ án tốt nghiệp của Trần Trung Kiên – Hệ thống phát hiện và theo dõi người bằng radar UWB đa tĩnh" name="description"/>
+<title>U-FusePF | Đồ án tốt nghiệp – Trần Trung Kiên</title>
+<link href="/style.css?v=fallback1" rel="stylesheet"/>
+<script defer="" src="/app.js?v=fallback1"></script>
+<link rel="modulepreload" href="/fallback.mjs"><link rel="modulepreload" href="/active-pf.mjs"><link rel="modulepreload" href="/passive-pf.mjs"></head>
+<body class="live-demo">
 <a class="skip-link" href="#overview">Skip to tracking overview</a>
 <header class="topbar">
-  <div class="topbar-inner">
-    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="11"/><circle cx="16" cy="16" r="6"/><path d="M16 16 26 6"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg></span><span><strong>U-FusePF</strong><small>RADAR CONSOLE</small></span></a>
-    <nav aria-label="Dashboard sections"><a href="/demo.html">Demo</a><a href="/modes.html">Device setup</a><a href="/active.html">Active</a><a href="/">Passive</a><a href="#overview">Overview</a><a href="#connection-panel">Setup</a><a href="#diagnostics">Diagnostics</a></nav>
-    <span class="session-indicator"><span id="session-dot" class="dot"></span><span id="session-label">Disconnected</span></span>
-  </div>
+<div class="topbar-inner">
+<a class="brand" href="#overview"><span aria-hidden="true" class="brand-mark"><svg fill="none" viewbox="0 0 32 32"><circle cx="16" cy="16" r="11"></circle><circle cx="16" cy="16" r="6"></circle><path d="M16 16 26 6"></path><circle cx="16" cy="16" fill="currentColor" r="2"></circle></svg></span><span><strong>U-FusePF</strong><small>RADAR CONSOLE</small></span></a>
+<nav aria-label="Dashboard sections"><a href="/">Passive</a><a href="/active.html">Active</a><a href="/modes.html">Cấu hình thiết bị</a><a href="/replay.html">Replay</a></nav>
+<span class="session-indicator"><span class="dot" id="session-dot"></span><span id="session-label">Disconnected</span></span>
+</div>
 </header>
 <main id="overview">
-  <section class="thesis-credit" lang="vi" aria-label="Thông tin đồ án tốt nghiệp">
-    <div class="thesis-label">ĐỀ TÀI 5 · ĐỒ ÁN TỐT NGHIỆP</div>
-    <div class="thesis-name">Hệ thống phát hiện và theo dõi người bằng radar UWB đa tĩnh</div>
-    <div class="thesis-author">Sinh viên thực hiện: <strong>Trần Trung Kiên</strong></div>
-  </section>
-  <div class="page-head"><div><div class="eyebrow">PASSIVE UWB / LIVE MONITORING</div><h1>Tracking overview</h1><p>Four fixed sensing nodes · Six bistatic links · No worn tag</p></div><div class="head-actions"><button class="button secondary" id="download" type="button" disabled>Export session <span aria-hidden="true">↓</span></button><a class="button primary" href="#connection-panel">Device setup <span aria-hidden="true">↗</span></a></div></div>
-  <div id="status-banner" class="status-banner" data-tone="neutral" role="status" aria-live="polite"><span class="status-icon" aria-hidden="true">●</span><div><strong id="status">Not connected</strong><p id="status-detail">Connect the four ESP32 nodes to start acquisition.</p></div></div>
-  <section class="metrics" aria-label="Tracking metrics">
-    <article class="metric"><div class="metric-label">Estimated position <span class="metric-unit">m</span></div><strong id="position" class="metric-value">—</strong><small id="position-note">No current estimate</small></article>
-    <article class="metric"><div class="metric-label">Position uncertainty <span class="metric-unit">m</span></div><strong id="unc" class="metric-value">—</strong><small>Particle spread · not ground truth error</small></article>
-    <article class="metric"><div class="metric-label">Valid observations <span class="metric-unit">links</span></div><strong id="links" class="metric-value">— / 6</strong><div class="meter" aria-hidden="true"><span id="link-meter"></span></div><small>Fresh model estimates</small></article>
-    <article class="metric"><div class="metric-label">Reachable nodes <span class="metric-unit">ESP32</span></div><strong id="online" class="metric-value">— / 4</strong><div class="meter" aria-hidden="true"><span id="node-meter"></span></div><small id="node-note">Awaiting connection</small></article>
-  </section>
-  <div class="tracking-layout">
-    <section class="panel map-panel" aria-labelledby="map-heading">
-      <div class="panel-head"><div><div class="eyebrow">SPATIAL VIEW</div><h2 id="map-heading">Room trajectory</h2><p id="room-size">Waiting for room geometry</p></div><button id="clear-history" class="button secondary compact" type="button" disabled>Clear trail</button></div>
-      <div class="map-stage"><canvas id="map" role="img" aria-label="Room map. No current estimate."></canvas><div id="map-empty" class="map-empty"><strong>No live estimate</strong><span>Connect nodes and calibrate to begin tracking.</span></div></div>
-      <div class="map-legend"><span><i class="legend anchor"></i>Reachable node</span><span><i class="legend offline"></i>Unreachable node</span><span><i class="legend unknown"></i>Not checked</span><span><i class="legend track"></i>Trajectory</span><span><i class="legend uncertainty"></i>Particle spread</span></div>
-      <div class="map-footer"><span id="last">No previous estimate</span><span id="updated">No acquisition yet</span></div>
-    </section>
-    <section class="panel device-panel" aria-labelledby="devices-heading">
-      <div class="panel-head"><div><div class="eyebrow">HARDWARE</div><h2 id="devices-heading">Device health</h2><p>Local network reachability</p></div><span id="device-summary" class="pill">Not checked</span></div>
-      <div id="devices" class="device-list"></div>
-      <div class="info-note"><strong>Fault-tolerant tracking</strong><p>One missing non-coordinator node can leave three links. Node 0 must be online for the scheduler. Fewer than three valid links prevent live positioning. Recovery requires fresh CIR samples.</p></div>
-    </section>
-  </div>
-  <div class="setup-layout" id="diagnostics">
-    <section class="panel connection" id="connection-panel" aria-labelledby="connection-heading">
-      <div class="panel-head"><div><div class="eyebrow">STEP 01 / NETWORK</div><h2 id="connection-heading">Connect sensing nodes</h2><p>Use four distinct private IPv4 addresses on Wi-Fi P412.</p></div><span class="pill" id="connect-state">Idle</span></div>
-      <label>Room geometry (metres; node order 0,1,2,4)<textarea id="room-geometry" rows="3">{"anchors":[[0,0],[3,0],[3,3],[0,3]],"bounds_xy":[[0,3],[0,3]]}</textarea></label><label class="geometry-confirm"><input id="geometry-confirm" type="checkbox"> I measured and verified the coordinates and node order.</label><label>Tracking algorithm<select id="pf-method"><option value="link-adaptive">Link-Adaptive U-FusePF</option><option value="original">Original U-FusePF</option></select></label><form id="connect" autocomplete="off">
-        <div class="input-grid">
-          <label for="ip0">Node 0 <input id="ip0" placeholder="192.168.1.101" inputmode="text" autocapitalize="off" spellcheck="false" required></label>
-          <label for="ip1">Node 1 <input id="ip1" placeholder="192.168.1.102" inputmode="text" autocapitalize="off" spellcheck="false" required></label>
-          <label for="ip2">Node 2 <input id="ip2" placeholder="192.168.1.103" inputmode="text" autocapitalize="off" spellcheck="false" required></label>
-          <label for="ip4">Node 4 <input id="ip4" placeholder="192.168.1.104" inputmode="text" autocapitalize="off" spellcheck="false" required></label>
-        </div>
-        <p class="message">No device token required. Enter the IP displayed on each ESP32. Addresses are saved in this browser.</p>
-        <div class="form-actions"><button id="connect-button" class="button primary" type="submit">Connect nodes</button><button id="disconnect" class="button secondary" type="button" disabled>Disconnect</button></div>
-      </form>
-      <p id="connection" class="message" role="status">Use a recent Chrome browser and grant local-network access when requested.</p>
-      <details class="help"><summary>Connection troubleshooting</summary><p>Check that the browser and nodes share a LAN, client isolation is disabled, and the production website origin matches the firmware. Only one controlling tab should run at a time. Use a trusted private network; do not forward ESP32 ports to the Internet.</p></details>
-    </section>
-    <section class="panel calibration" aria-labelledby="cal-heading">
-      <div class="panel-head"><div><div class="eyebrow">STEP 02 / BACKGROUND</div><h2 id="cal-heading">Calibration</h2><p>Quick background capture: five valid CIR samples per link. Empty-room capture is preferred; occupied-room reference is experimental.</p></div><span id="cal-state" class="pill">Not calibrated</span></div>
-      <div class="cal-total"><strong id="progress">0 / 6 links calibrated</strong><span id="cal-count">0%</span></div><div class="meter large"><span id="cal-meter"></span></div>
-      <div id="cal-links" class="cal-links"></div>
-      <div class="info-note"><p>Collect five valid CIR samples per link within 60 seconds. Isolated misses do not reset progress. Eight consecutive fresh samples are still required for inference. For an occupied-room reference, keep occupants still during capture and move afterwards; stationary people may be suppressed.</p></div>
-      <details><summary>12 directed radio paths (reverse = diagnostics only)</summary><pre id="directed-summary">Awaiting coordinator scan.</pre><pre id="node-radio-summary"></pre></details><p id="radio-summary" class="message" aria-live="polite">Radio links not checked.</p>
-      <p id="reference-mode" class="message" role="status">No reference selected.</p>
-      <p id="cal-notice" class="message" role="status"></p>
-      <button id="cal" class="button primary" type="button" disabled>Start empty-room calibration</button>
-      <button id="cal-occupied" class="button secondary" type="button" disabled>Use occupied-room reference (experimental)</button>
-      <button id="finish-cal" class="button secondary" type="button" hidden disabled>Finish with calibrated links (at least 3)</button>
-    </section>
-    <section class="panel observations" aria-labelledby="obs-heading"><div class="panel-head"><div><div class="eyebrow">SIGNAL DIAGNOSTICS</div><h2 id="obs-heading">Link observations</h2><p>Fused reflected time of flight and uncertainty scale</p></div></div><div class="table-wrap"><table><thead><tr><th scope="col">Link</th><th scope="col">ToF (ns)</th><th scope="col">Scale (ns)</th><th scope="col">Status</th></tr></thead><tbody id="observations"></tbody></table></div></section>
-    <section class="panel model-panel" aria-labelledby="model-heading"><div class="panel-head"><div><div class="eyebrow">INFERENCE BACKEND</div><h2 id="model-heading">U-FusePF model</h2><p>Original CNN experts and Student-t particle filter</p></div><button id="refresh-model" class="button secondary compact" type="button">Check model</button></div><div id="model-ready" class="model-state" data-tone="neutral">Checking model…</div><dl class="model-details"><div><dt>Method</dt><dd id="model">—</dd></div><div><dt>Weight provenance</dt><dd id="provenance">—</dd></div><div><dt>Deployment weights</dt><dd><code>web/weights/js/</code></dd></div></dl><p id="error" class="error" role="alert" hidden></p><p class="muted">Publish <code>model.json</code> and <code>manifest.json</code> together after training. No fallback model is used.</p></section>
-  </div>
-  <footer><div><strong>U-FusePF</strong> <span>· Passive radar monitoring</span></div><p lang="vi"><strong>Đồ án tốt nghiệp của Trần Trung Kiên</strong></p><p>Live CIR profiles are sent to the inference backend. Hosted Vercel operation requires Internet; no cloud database is used. Calibration and session state remain in this browser. Estimates assume a person is present; this is not a presence detector.</p></footer>
-<section class="panel"><div class="eyebrow">LOCAL DATA / OPTIONAL TRANSFER LEARNING</div><h2>Record labelled passive observations</h2><p>Complete empty-room calibration of all six links. Mark ground truth on the floor. Stay at one point until recording stops; use different session IDs for train, validation and test. This data is not automatically treated as measured accuracy evidence.</p><div class="input-grid"><label>Session<input id="capture-session" placeholder="room1-train-session1"></label><label>Split<select id="capture-split"><option>train</option><option>val</option><option>test</option></select></label><label>Ground truth x (m)<input id="capture-x" type="number" step="0.01"></label><label>Ground truth y (m)<input id="capture-y" type="number" step="0.01"></label></div><div class="form-actions"><button id="capture-start" class="button primary">Record fixed point</button><button id="capture-stop" class="button secondary">Stop recording</button><button id="capture-export" class="button secondary">Export local recording</button></div><p id="capture-status" role="status">No local labels recorded.</p></section></main>
+<section aria-label="Thông tin đồ án tốt nghiệp" class="thesis-credit" lang="vi">
+<div class="thesis-label">ĐỀ TÀI 5 · ĐỒ ÁN TỐT NGHIỆP</div>
+<div class="thesis-name">Hệ thống phát hiện và theo dõi người bằng radar UWB đa tĩnh</div>
+<div class="thesis-author">Sinh viên thực hiện: <strong>Trần Trung Kiên</strong></div>
+</section>
+<div class="page-head"><div><h1>Theo dõi trực tiếp</h1></div><div class="head-actions"><a class="button primary" href="#setup-live" onclick='document.getElementById("setup-live").open=true'>Cài đặt / Kết nối</a><button class="button secondary" disabled="" id="disconnect" type="button">Dừng</button></div></div>
+<div aria-live="polite" class="status-banner" data-tone="neutral" id="status-banner" role="status"><span aria-hidden="true" class="status-icon">●</span><div><strong id="status">Chưa kết nối</strong><p aria-live="polite" class="compact-status-detail" id="status-detail">Kết nối thiết bị và hiệu chuẩn trước khi theo dõi.</p></div></div>
+<section aria-label="Tracking metrics" class="metrics">
+<article class="metric"><div class="metric-label">Vị trí (m)</div><strong class="metric-value" id="position">—</strong><small id="position-note">Vị trí hiện tại</small></article>
+<article class="metric"><div class="metric-label">Thiết bị kết nối</div><strong class="metric-value" id="online">— / 4</strong><div aria-hidden="true" class="meter"><span id="node-meter"></span></div><small id="node-note">Awaiting connection</small></article>
+</section>
+<div class="tracking-layout">
+<section aria-labelledby="map-heading" class="panel map-panel">
+<div class="panel-head"><div><div class="eyebrow">SPATIAL VIEW</div><h2 id="map-heading">Không gian theo dõi</h2><p id="room-size">Waiting for room geometry</p></div><button class="button secondary compact" disabled="" id="clear-history" type="button">Xóa quỹ đạo</button></div>
+<div class="map-stage"><canvas aria-label="Room map. No current estimate." id="map" role="img"></canvas><div class="map-empty" id="map-empty"><strong>No live estimate</strong><span>Connect nodes and calibrate to begin tracking.</span></div></div>
+<div class="map-legend"><span><i class="legend anchor"></i>Reachable node</span><span><i class="legend offline"></i>Unreachable node</span><span><i class="legend unknown"></i>Not checked</span><span><i class="legend track"></i>Trajectory</span><span><i class="legend uncertainty"></i>Particle spread</span></div>
+<div class="map-footer"><span id="last">No previous estimate</span><span id="updated">No acquisition yet</span></div>
+<p class="demo-note">Vị trí ước lượng từ tín hiệu UWB; không phải kết quả xác nhận có người.</p></section>
+</div>
+<details class="demo-details" id="setup-live" open=""><summary>Kết nối và hiệu chuẩn</summary><div class="setup-layout" id="diagnostics">
+<section aria-labelledby="connection-heading" class="panel connection" id="connection-panel">
+<div class="panel-head"><div><div class="eyebrow">STEP 01 / NETWORK</div><h2 id="connection-heading">Kết nối thiết bị</h2><p>Use four distinct private IPv4 addresses on Wi-Fi P412.</p></div><span class="pill" id="connect-state">Idle</span></div>
+<label>Room geometry (metres; node order 0,1,2,4)<textarea id="room-geometry" rows="3">{"anchors":[[0,0],[3,0],[3,3],[0,3]],"bounds_xy":[[0,3],[0,3]]}</textarea></label><label class="geometry-confirm"><input id="geometry-confirm" type="checkbox"/> I measured and verified the coordinates and node order.</label><details class="demo-details"><summary>Tùy chọn thuật toán</summary><label>Tracking algorithm<select id="pf-method"><option value="link-adaptive">Link-Adaptive U-FusePF</option><option value="original">Original U-FusePF</option></select></label></details><form autocomplete="off" id="connect">
+<div class="input-grid">
+<label for="ip0">Node 0 <input autocapitalize="off" id="ip0" inputmode="text" placeholder="192.168.1.101" required="" spellcheck="false"/></label>
+<label for="ip1">Node 1 <input autocapitalize="off" id="ip1" inputmode="text" placeholder="192.168.1.102" required="" spellcheck="false"/></label>
+<label for="ip2">Node 2 <input autocapitalize="off" id="ip2" inputmode="text" placeholder="192.168.1.103" required="" spellcheck="false"/></label>
+<label for="ip4">Node 4 <input autocapitalize="off" id="ip4" inputmode="text" placeholder="192.168.1.104" required="" spellcheck="false"/></label>
+</div>
+<p class="message">No device token required. Enter the IP displayed on each ESP32. Addresses are saved in this browser.</p>
+<div class="form-actions"><button class="button primary" id="connect-button" type="submit">Kết nối</button></div>
+</form>
+<p class="message" id="connection" role="status">Use a recent Chrome browser and grant local-network access when requested.</p>
+<details class="help"><summary>Connection troubleshooting</summary><p>Check that the browser and nodes share a LAN, client isolation is disabled, and the production website origin matches the firmware. Only one controlling tab should run at a time. Use a trusted private network; do not forward ESP32 ports to the Internet.</p></details>
+</section>
+<section aria-labelledby="cal-heading" class="panel calibration">
+<div class="panel-head"><div><div class="eyebrow">STEP 02 / BACKGROUND</div><h2 id="cal-heading">Hiệu chuẩn nền</h2><p>Quick background capture: five valid CIR samples per link. Empty-room capture is preferred; occupied-room reference is experimental.</p></div><span class="pill" id="cal-state">Not calibrated</span></div>
+<div class="cal-total"><strong id="progress">0 / 6 links calibrated</strong><span id="cal-count">0%</span></div><div class="meter large"><span id="cal-meter"></span></div>
+<details class="demo-details"><summary>Chi tiết hiệu chuẩn</summary><div class="cal-links" id="cal-links"></div><div class="info-note"><p>Collect five valid CIR samples per link within 60 seconds. Isolated misses do not reset progress. Eight consecutive fresh samples are still required for inference. For an occupied-room reference, keep occupants still during capture and move afterwards; stationary people may be suppressed.</p></div><details><summary>12 directed radio paths (reverse = diagnostics only)</summary><pre id="directed-summary">Awaiting coordinator scan.</pre><pre id="node-radio-summary"></pre></details><p aria-live="polite" class="message" id="radio-summary">Radio links not checked.</p><p class="message" id="reference-mode" role="status">No reference selected.</p><p class="message" id="cal-notice" role="status"></p><button class="button secondary" disabled="" id="cal-occupied" type="button">Use occupied-room reference (experimental)</button></details>
+<button class="button primary" disabled="" id="cal" type="button">Hiệu chuẩn phòng trống</button>
+<button class="button secondary" disabled="" hidden="" id="finish-cal" type="button">Finish with calibrated links (at least 3)</button>
+</section>
+</div></details>
+<footer><div><strong>U-FusePF</strong> <span>· Passive radar monitoring</span></div><p lang="vi"><strong>Đồ án tốt nghiệp của Trần Trung Kiên</strong></p><p>Live CIR profiles are sent to the inference backend. Hosted Vercel operation requires Internet; no cloud database is used. Calibration and session state remain in this browser. Estimates assume a person is present; this is not a presence detector.</p></footer>
+<details class="demo-details"><summary>Thu dữ liệu nghiên cứu</summary><section class="panel"><div class="eyebrow">LOCAL DATA / OPTIONAL TRANSFER LEARNING</div><h2>Record labelled passive observations</h2><p>Complete empty-room calibration of all six links. Mark ground truth on the floor. Stay at one point until recording stops; use different session IDs for train, validation and test. This data is not automatically treated as measured accuracy evidence.</p><div class="input-grid"><label>Session<input id="capture-session" placeholder="room1-train-session1"/></label><label>Split<select id="capture-split"><option>train</option><option>val</option><option>test</option></select></label><label>Ground truth x (m)<input id="capture-x" step="0.01" type="number"/></label><label>Ground truth y (m)<input id="capture-y" step="0.01" type="number"/></label></div><div class="form-actions"><button class="button primary" id="capture-start">Record fixed point</button><button class="button secondary" id="capture-stop">Stop recording</button><button class="button secondary" id="capture-export">Export local recording</button></div><p id="capture-status" role="status">No local labels recorded.</p></section></details><details class="demo-details panel advanced-section"><summary>Cấu hình nâng cao và chẩn đoán</summary><div class="metrics advanced-metrics"><article class="metric"><div class="metric-label">Position uncertainty <span class="metric-unit">m</span></div><strong class="metric-value" id="unc">—</strong><small>Particle spread · not ground truth error</small></article><article class="metric"><div class="metric-label">Valid observations <span class="metric-unit">links</span></div><strong class="metric-value" id="links">— / 6</strong><div aria-hidden="true" class="meter"><span id="link-meter"></span></div><small>Fresh model estimates</small></article></div><section aria-labelledby="devices-heading" class="panel device-panel">
+<div class="panel-head"><div><div class="eyebrow">HARDWARE</div><h2 id="devices-heading">Device health</h2><p>Local network reachability</p></div><span class="pill" id="device-summary">Not checked</span></div>
+<div class="device-list" id="devices"></div>
+<div class="info-note"><strong>Fault-tolerant tracking</strong><p>One missing non-coordinator node can leave three links. Node 0 must be online for the scheduler. Fewer than three valid links prevent live positioning. Recovery requires fresh CIR samples.</p></div>
+</section><section aria-labelledby="obs-heading" class="panel observations"><div class="panel-head"><div><div class="eyebrow">SIGNAL DIAGNOSTICS</div><h2 id="obs-heading">Link observations</h2><p>Fused reflected time of flight and uncertainty scale</p></div></div><div class="table-wrap"><table><thead><tr><th scope="col">Link</th><th scope="col">ToF (ns)</th><th scope="col">Scale (ns)</th><th scope="col">Status</th></tr></thead><tbody id="observations"></tbody></table></div></section><section aria-labelledby="model-heading" class="panel model-panel"><div class="panel-head"><div><div class="eyebrow">INFERENCE BACKEND</div><h2 id="model-heading">U-FusePF model</h2><p>Original CNN experts and Student-t particle filter</p></div><button class="button secondary compact" id="refresh-model" type="button">Check model</button></div><div class="model-state" data-tone="neutral" id="model-ready">Checking model…</div><dl class="model-details"><div><dt>Method</dt><dd id="model">—</dd></div><div><dt>Weight provenance</dt><dd id="provenance">—</dd></div><div><dt>Deployment weights</dt><dd><code>web/weights/js/</code></dd></div></dl><p class="error" hidden="" id="error" role="alert"></p><p class="muted">CNN không khả dụng: hệ thống tự động dùng phương pháp dự phòng khi có đủ phép đo hợp lệ.</p></section><button class="button secondary" disabled="" id="download" type="button">Xuất phiên</button></details></main>
 </body>
 </html>

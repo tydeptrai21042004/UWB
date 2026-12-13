@@ -1,5 +1,26 @@
-import {loadActive,predictActive} from './active-cnn.mjs';import {stepPF} from './active-pf.mjs';
+import {loadActive,predictActive} from './active-cnn.mjs';
+import {activeRaw,activeResult,geometryCheck} from '../public/fallback.mjs';
 let model;const get=()=>model??=loadActive();
-export function info(){try{const m=get();return {ready:true,provenance:m.provenance,method:'Active U-FusePF CNN'};}catch(e){return {ready:false,error:'Active CNN weights unavailable; collect labeled sessions, train and export.'};}}
-const validVec=v=>Array.isArray(v)&&v.length===128&&v.every(x=>Number.isFinite(x)&&x>=0&&x<=1.00001);
-export function handle(body){const a=body?.anchors,b=body?.bounds;if(!Array.isArray(a)||a.length!==3||!a.every(x=>Array.isArray(x)&&x.length===2&&x.every(v=>Number.isFinite(v)&&Math.abs(v)<=100))||!Array.isArray(b)||b.length!==2||!b.every(x=>Array.isArray(x)&&x.length===2&&x.every(v=>Number.isFinite(v)&&Math.abs(v)<=100)&&x[0]<x[1])||Math.abs((a[1][0]-a[0][0])*(a[2][1]-a[0][1])-(a[1][1]-a[0][1])*(a[2][0]-a[0][0]))<1e-6)throw Error('Invalid geometry / collinear anchors');if(!Array.isArray(body.links)||body.links.length>3)throw Error('Expected 3 links');const raw=body.mode==='raw';if(!raw&&body.mode!=='cnn')throw Error('Select raw or cnn');const m=raw?null:get(),seen=new Set(),links=[];for(const l of body.links){if(!Number.isInteger(l.anchor)||l.anchor<0||l.anchor>2||seen.has(l.anchor)||!Number.isFinite(l.range_m)||l.range_m<=0||l.range_m>100)throw Error('Invalid observation');seen.add(l.anchor);if(!raw&&(!Array.isArray(l.cir_window)||l.cir_window.length!==8||!l.cir_window.every(validVec)))throw Error('CNN needs eight genuine CIR profiles');const o=raw?{distance_m:l.range_m,scale_m:.3}:predictActive(m,l.cir_window,l.range_m);if(!Number.isFinite(o.distance_m)||!Number.isFinite(o.scale_m)||o.scale_m<=0)throw Error('Invalid model output');if(l.quality!==undefined&&(!Number.isFinite(l.quality)||l.quality<0||l.quality>1))throw Error('Invalid link quality');links.push({i:l.anchor,...o,quality:body.link_adaptive?l.quality??1:1});}return {mode:raw?'raw baseline':'Active U-FusePF CNN',status:links.length===3?'normal':'insufficient fresh links',links,position:null,pf:null,uncertainty_m:null,...(links.length===3?stepPF(links,{anchors:a,bounds_xy:b},body.pf):{})};}
+export function info(){try{const m=get();return {ready:true,provenance:m.provenance,method:'Active U-FusePF CNN',fallback:true};}catch(e){return {ready:false,fallback:true,error:'Active CNN weights unavailable; automatic raw ranging is available.'};}}
+const validVec=v=>Array.isArray(v)&&v.length===128&&v.every(x=>Number.isFinite(x)&&x>=0&&x<=1.00001)&&v.some(x=>x>0);
+export function handle(body){return evaluateActive(body,get,predictActive);}
+export function evaluateActive(body,load,predict){
+ const a=body?.anchors,b=body?.bounds;geometryCheck(a,b,3);
+ if(!Array.isArray(body.links)||body.links.length>3)throw Error('Expected 3 links');
+ const mode=body.mode??'auto';if(!['raw','cnn','auto'].includes(mode))throw Error('Unknown mode');
+ let m=null;if(mode!=='raw'){try{m=load();}catch(e){if(mode==='cnn')throw e;}}
+ const seen=new Set(),links=[];
+ for(const l of body.links){
+  if(!Number.isInteger(l.anchor)||l.anchor<0||l.anchor>2||seen.has(l.anchor)||!Number.isFinite(l.range_m)||l.range_m<=0||l.range_m>100)throw Error('Invalid observation');seen.add(l.anchor);
+  if(l.quality!==undefined&&(!Number.isFinite(l.quality)||l.quality<0||l.quality>1))throw Error('Invalid link quality');
+  if(l.quality===0)continue;
+  let o=null,reason='model unavailable';
+  if(m){try{if(!Array.isArray(l.cir_window)||l.cir_window.length!==8||!l.cir_window.every(validVec))throw Error('CNN needs eight genuine CIR profiles');
+    const z=predict(m,l.cir_window,l.range_m);const far=Math.max(...[b[0][0],b[0][1]].flatMap(x=>[b[1][0],b[1][1]].map(y=>Math.hypot(x-a[l.anchor][0],y-a[l.anchor][1]))));
+    if(!Number.isFinite(z.distance_m)||z.distance_m<=0||!Number.isFinite(z.scale_m)||z.scale_m<=0||(mode==='auto'&&(z.distance_m>far+1||z.scale_m>1.5)))throw Error('Unreliable CNN output');o={...z,source:'cnn'};
+  }catch(e){if(mode==='cnn')throw e;reason=e.message;}}
+  if(!o)o={...activeRaw(l),reason:mode==='raw'?'manual baseline':reason};
+  links.push({i:l.anchor,...o,quality:body.link_adaptive?l.quality??1:1});
+ }
+ return {...activeResult(links,a,b,body.pf),execution:'server'};
+}
