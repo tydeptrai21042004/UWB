@@ -42,14 +42,16 @@ def acquire(cache):
                             if 'text/html' in r.headers.get('Content-Type','').lower(): raise ValueError('HTML instead of dataset')
                             total=int(r.headers.get('Content-Length') or 0)
                             if total>CAPS[name]: raise ValueError('ETH file exceeds byte cap')
-                            received=0
+                            received=0; last_progress=time.monotonic()
                             with tmp.open('wb') as f:
                                 for chunk in r.iter_content(1024*1024):
                                     if not chunk: continue
                                     received+=len(chunk)
                                     if received>CAPS[name]: raise ValueError('ETH file exceeds byte cap')
                                     f.write(chunk)
-                                    print(f'{name}: {received/1e6:.2f} MB downloaded',flush=True)
+                                    if time.monotonic()-last_progress>=10:
+                                        print(f'{name}: {received/1e6:.2f} MB downloaded',flush=True); last_progress=time.monotonic()
+                            print(f'{name}: {received/1e6:.2f} MB downloaded (finished)',flush=True)
                         size=tmp.stat().st_size
                         if not .8*mb*1e6 < size < 1.3*mb*1e6: raise ValueError(f'unexpected size {size}')
                         tmp.replace(dst); break

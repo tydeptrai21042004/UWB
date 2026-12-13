@@ -14,6 +14,9 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
+import zipfile
+from collections import deque
 
 from datetime import datetime
 from pathlib import Path
@@ -162,8 +165,10 @@ def run(name, *args, cwd=None, env=None):
 
             monitor = threading.Thread(target=heartbeat, daemon=True)
             monitor.start()
+            tail = deque(maxlen=60)
             try:
                 for line in p.stdout:
+                    tail.append(line)
                     print(line, end="", flush=True)
                     f.write(line)
                     f.flush()
@@ -174,8 +179,30 @@ def run(name, *args, cwd=None, env=None):
 
             if code:
                 raise RuntimeError(
-                    f"{name} failed; see {LOG / name}.log"
+                    f"{name} failed; see {LOG / name}.log\n" + "".join(tail)[-12000:]
                 )
+
+
+def active_archive_diagnostics():
+    archive = ACTIVE_CACHE / "valencia_data.zip"
+    if not archive.is_file():
+        return
+    report = {"archive_bytes": archive.stat().st_size}
+    try:
+        with zipfile.ZipFile(archive) as z:
+            entries = z.namelist()
+            report["entries"] = len(entries)
+            report["paths"] = entries[:200]
+            report["csv_headers"] = {}
+            for name in entries:
+                if name.lower().endswith(".csv"):
+                    with z.open(name) as f:
+                        report["csv_headers"][name] = f.readline(8192).decode("utf-8-sig", errors="replace").strip()
+    except Exception as e:
+        report["inspection_error"] = str(e)
+    (OUT / "active_archive_diagnostics.json").write_text(json.dumps(report, indent=2))
+    print("Active archive diagnostics saved:", OUT / "active_archive_diagnostics.json", flush=True)
+
 
 
 def sha(p):
@@ -571,6 +598,9 @@ for i in range(torch.cuda.device_count()):
             status[name + "_error"] = str(e)
 
             print(name, "FAILED:", e)
+            (LOG / f"{name}_exception.log").write_text(traceback.format_exc(), encoding="utf-8")
+            if name == "active":
+                active_archive_diagnostics()
 
         save()
 

@@ -26,3 +26,25 @@ Caps apply to the stored dataset payloads, not cumulative network transfers afte
 - Active export format remains `active-ufusepf-residual-v2`; provenance is now `measured-public-valencia` and the web loader recognizes it. Passive export remains `ufusepf-js-f32-v1`. Model architecture, particle filters and ESP firmware unchanged. The public active UI retains its research-weight warning.
 - Published file sizes and upstream source parser were inspected, but actual raw archive downloads were blocked by the authoring environment's network. Ground-truth headers, timestamp representation/order, packet coverage and sample counts therefore remain unverified on real files. The converter rejects unknown headers, invalid timestamps, failed calibration or insufficient split coverage rather than inventing labels or silently switching datasets. If actual files differ, inspect `logs/active_data.log` and the actual source schema before adapting the parser. The supplied unit-test archive is constructed in a temporary directory and is never used for model training.
 - Tests: 4 new converter tests + 3 original converter regression tests passed; 39 existing Node web tests passed. Python syntax validated. No real-data GPU training or ESP hardware validation was performed. The new active data split is not directly comparable to prior Bregar results.
+
+
+## Active conversion recovery patch
+
+The prior Colab run reported `active_data failed`; its initial traceback was not included in the pasted output. Both ETH files and all 63 passive comparisons completed. The official Valencia ZIP preview shows empty and short DW1000 corridor captures. This patch addresses insufficient non-overlapping windows and improves handling of CSV headers and explicit coordinate units. It does not claim the original failure has been reproduced.
+
+- Keep the pinned Valencia archive MD5 and byte cap, DW1000-only measurements, known-distance calibration validation and eight-packet/128-sample CNN input.
+- Prefer stride 8. If a position-disjoint split with at least 20 windows per anchor per split is unavailable, try stride 1 using the same original packets. Overlapping windows are correlated; do not interpret them as independent measurements. Positions remain disjoint across all splits. The chosen stride is recorded in the dataset audit. No padding, duplicated synthetic packets, or ground-truth-derived measured ranges are allowed.
+- Unknown or ambiguous schema and invalid calibration still fail explicitly. On failure, retain the original exception in the run logs and final status, plus archive paths and CSV headers.
+- ETH download progress is throttled; its conversion and benchmark algorithms are unchanged.
+
+### Run
+
+Copy only the files in the patch into the repository root, preserving paths. Commit and push. Copy the entire `KAGGLE_DUAL_MODE_CELL.py` into one Kaggle notebook cell (GPU and Internet on), or use `COLAB_DUAL_MODE_CELL.py` on Colab. Both default to training Active and Passive. To retry just the failed mode, set `TRAIN_PASSIVE = False`; retain the previously exported Passive weights. The launchers clone the latest repository and preserve the raw data cache within the same runtime.
+
+### Verification
+
+`cd python_training && python -m unittest -v test_prepare_active_valencia test_prepare_active_public`
+
+Nine unit tests passed on artificial fixtures, including sparse captures, position separation, explicit centimeter coordinates, empty captures and the original parser. Real Valencia ZIP download could not be performed in the local verification environment (DNS unavailable). Full real-data conversion, training and hardware compatibility remain unverified.
+
+Source: https://zenodo.org/records/22690295 and its ZIP preview, https://github.com/JCSantamariaP/uwb-cir-evaluation/blob/main/code/build_cir_dataset.py.
