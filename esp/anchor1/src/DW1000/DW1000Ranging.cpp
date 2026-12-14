@@ -68,6 +68,11 @@ int16_t            DW1000RangingClass::counterForBlink = 0; // TODO 8 bit?
 // data buffer
 byte          DW1000RangingClass::data[LEN_DATA+2];
 bool DW1000RangingClass::_fixedSensingPeer = false;
+static byte sensingRx[LEN_DATA];
+static uint16_t sensingRxLength=0;
+static DW1000Time sensingRxTime;
+static float sensingRxPower=NAN,sensingFpPower=NAN,sensingQuality=NAN;
+static uint32_t sensingPollTx=0,sensingRxCount=0,sensingAckTx=0,sensingRangeRx=0,sensingRejected=0;
 // reset line to the chip
 uint8_t   DW1000RangingClass::_RST;
 uint8_t   DW1000RangingClass::_SS;
@@ -233,6 +238,7 @@ void DW1000RangingClass::stopSensingPeer() {
 void DW1000RangingClass::setSensingPeer(bool initiator, uint8_t peer) {
     stopSensingPeer();
     _fixedSensingPeer=true; _type=initiator?TAG:ANCHOR;
+    sensingRxLength=0; sensingPollTx=sensingRxCount=sensingAckTx=sensingRangeRx=sensingRejected=0;
     byte addr[8]={(byte)(peer+1),0xA5,0,0,0,0,0,1};
     byte shortAddr[2]={(byte)(peer+1),0xA5};
     DW1000Device device(addr,shortAddr);
@@ -243,6 +249,7 @@ void DW1000RangingClass::setSensingPeer(bool initiator, uint8_t peer) {
     _lastDistantDevice=0; counterForBlink=1; timer=millis(); noteActivity();
     receiver();
 }
+void DW1000RangingClass::sensingCounters(uint32_t* out){out[0]=sensingPollTx;out[1]=sensingRxCount;out[2]=sensingAckTx;out[3]=sensingRangeRx;out[4]=sensingRejected;}
 extern void sensingCaptureRange(const byte* address, float distance, float rx, float fp, float quality);
 
 boolean DW1000RangingClass::addNetworkDevices(DW1000Device* device, boolean shortAddress) {
@@ -398,7 +405,7 @@ void DW1000RangingClass::loop() {
 	//we check if needed to reset !
 	checkForReset();
 	uint32_t time = millis(); // TODO other name - too close to "timer"
-	if(time-timer > _timerDelay) {
+	if(time-timer > _timerDelay && (!_fixedSensingPeer || (!_sentAck && !_receivedAck))) {
 		timer = time;
 		timerTick();
 	}
@@ -472,11 +479,12 @@ void DW1000RangingClass::loop() {
 		
 		//we read the datas from the modules:
 		// get message and parse
-		DW1000.getData(data, LEN_DATA);
+		if (_fixedSensingPeer) memcpy(data,sensingRx,LEN_DATA);
+        else DW1000.getData(data, LEN_DATA);
 		
 		int messageType = detectMessageType(data);
         if (_fixedSensingPeer) {
-            if (data[0]!=FC_1 || data[1]!=FC_2_SHORT || DW1000.getDataLength()!=LEN_DATA) return;
+            if (data[0]!=FC_1 || data[1]!=FC_2_SHORT || sensingRxLength!=LEN_DATA) {++sensingRejected;return;}
             if (messageType!=POLL && messageType!=POLL_ACK && messageType!=RANGE && messageType!=RANGE_REPORT && messageType!=RANGE_FAILED) return;
             if ((messageType==POLL || messageType==RANGE) && data[SHORT_MAC_LEN+1]!=1) return;
         }
@@ -546,6 +554,7 @@ void DW1000RangingClass::loop() {
 					_protocolFailed = true;
 				}
 				if(messageType == POLL) {
+                    if(_fixedSensingPeer) ++sensingAckTx;
 					//we receive a POLL which is a broacast message
 					//we need to grab info about it
 					int16_t numberDevices = 0;
@@ -568,7 +577,7 @@ void DW1000RangingClass::loop() {
 							// on POLL we (re-)start, so no protocol failure
 							_protocolFailed = false;
 							
-							DW1000.getReceiveTimestamp(myDistantDevice->timePollReceived);
+							if(_fixedSensingPeer)myDistantDevice->timePollReceived=sensingRxTime;else DW1000.getReceiveTimestamp(myDistantDevice->timePollReceived);
 							//we note activity for our device:
 							myDistantDevice->noteActivity();
 							//we indicate our next receive message for our ranging protocole
@@ -584,6 +593,7 @@ void DW1000RangingClass::loop() {
 					
 				}
 				else if(messageType == RANGE) {
+                    if(_fixedSensingPeer) ++sensingRangeRx;
 					//we receive a RANGE which is a broacast message
 					//we need to grab info about it
 					uint8_t numberDevices = 0;
@@ -599,7 +609,7 @@ void DW1000RangingClass::loop() {
 						//we test if the short address is our address
 						if(shortAddress[0] == _currentShortAddress[0] && shortAddress[1] == _currentShortAddress[1]) {
 							//we grab the replytime wich is for us
-							DW1000.getReceiveTimestamp(myDistantDevice->timeRangeReceived);
+							if(_fixedSensingPeer)myDistantDevice->timeRangeReceived=sensingRxTime;else DW1000.getReceiveTimestamp(myDistantDevice->timeRangeReceived);
 							noteActivity();
 							_expectedMsgId = POLL;
 							
@@ -623,7 +633,7 @@ void DW1000RangingClass::loop() {
 								}
 								
 								if (_fixedSensingPeer) {
-                                    const float rx=DW1000.getReceivePower(), fp=DW1000.getFirstPathPower(), q=DW1000.getReceiveQuality();
+                                    const float rx=sensingRxPower, fp=sensingFpPower, q=sensingQuality;
                                     sensingCaptureRange(myDistantDevice->getByteShortAddress(), distance, rx, fp, q);
                                     // Legacy report has int16 fixed-point fields. Do not cast NaN or overflow.
                                     myDistantDevice->setRXPower(isfinite(rx)&&rx>=-150&&rx<=20?rx:-150);
@@ -668,7 +678,7 @@ void DW1000RangingClass::loop() {
 					return;
 				}
 				if(messageType == POLL_ACK) {
-					DW1000.getReceiveTimestamp(myDistantDevice->timePollAckReceived);
+					if(_fixedSensingPeer)myDistantDevice->timePollAckReceived=sensingRxTime;else DW1000.getReceiveTimestamp(myDistantDevice->timePollAckReceived);
 					//we note activity for our device:
 					myDistantDevice->noteActivity();
 					
@@ -741,6 +751,12 @@ void DW1000RangingClass::handleSent() {
 
 extern void activeCaptureReport(const byte* address);
 void DW1000RangingClass::handleReceived() {
+    if(_fixedSensingPeer){
+        ++sensingRxCount; sensingRxLength=DW1000.getDataLength();
+        memset(sensingRx,0,sizeof(sensingRx));
+        if(sensingRxLength==LEN_DATA){DW1000.getData(sensingRx,LEN_DATA);DW1000.getReceiveTimestamp(sensingRxTime);sensingRxPower=DW1000.getReceivePower();sensingFpPower=DW1000.getFirstPathPower();sensingQuality=DW1000.getReceiveQuality();}
+        _receivedAck=true;return;
+    }
     if (_type == TAG && DW1000.getDataLength() >= SHORT_MAC_LEN + 9) {
         byte packet[LEN_DATA];
         DW1000.getData(packet, LEN_DATA);
@@ -772,7 +788,7 @@ void DW1000RangingClass::timerTick() {
     if (_fixedSensingPeer) {
         if (_type==TAG && _networkDevicesNumber==1) {
             _expectedMsgId=POLL_ACK;
-            transmitPoll(nullptr);
+            ++sensingPollTx;transmitPoll(nullptr);
         }
         return; // no discovery or peer eviction during a sensing slot
     }

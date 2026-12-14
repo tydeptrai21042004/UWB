@@ -50,6 +50,7 @@ public:
 	static void begin(uint8_t irq, uint8_t rst = 0xff, bool useInterrupt = true);
 	static bool activeCIR(float* out);
 	static void pollInterrupt() { if (digitalRead(_irq) == HIGH) handleInterrupt(); }
+    static void pollSensingInterrupt();
 	
 	/** 
 	Selects a specific DW1000 chip for communication. In case of a single DW1000 chip in use

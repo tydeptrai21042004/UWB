@@ -709,6 +709,18 @@ void DW1000Class::tune() {
  * #### Interrupt handling ###################################################
  * ######################################################################### */
 
+// Sensing-only poll: do not clear intermediate preamble/LDE events while waiting for RXFCG.
+void DW1000Class::pollSensingInterrupt() {
+    readSystemEventStatusRegister();
+    if(isTransmitDone() || isReceiveDone()) {handleInterrupt();return;}
+    if(isReceiveFailed() || isReceiveTimeout()) {
+        idle();
+        // Receiver-only soft reset; preserve the rest of the transceiver configuration.
+        byte v; readBytes(PMSC,3,&v,1);byte reset=v&0xEF;writeBytes(PMSC,3,&reset,1);
+        delayMicroseconds(5);v|=0x10;writeBytes(PMSC,3,&v,1);
+        clearAllStatus();newReceive();startReceive();
+    }
+}
 void DW1000Class::handleInterrupt() {
 	// read current status and handle via callbacks
 	readSystemEventStatusRegister();

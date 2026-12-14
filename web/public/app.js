@@ -11,6 +11,7 @@ let config = null, geometry = null, pf = null, history = [], last = null, lastAt
 let bg = {}, rings = pairs.map(() => []), cal = null, modelInfo = null;
 let state = {}, connecting = false, modelRequest = 0;
 let CAL_SAMPLES=5; const RING_SAMPLES=8, LINK_TEST_SAMPLES=3;
+const STATIONARY_MS=30000;
 let CAL_WINDOW_MS=60000; const HEALTH_INTERVAL_MS=5000, LINK_FRESH_MS=45000;
 const SCAN_TRIAL_MS=20000, DIRECT_TRIAL_MS=18000, CAL_MAX_MS=360000;
 const CIR_POLL_MS=1200, WINDOW_MAX_MS=15000, OBS_MAX_MS=2500;
@@ -35,7 +36,7 @@ function finishCalibration(reason){
   if(!config?.scheduler&&referenceMode==='empty'&&Object.keys(bg).length===6){try{localStorage.setItem(key(),JSON.stringify(bg));}catch{}}
 }
 function expireCalibration(){
-  if(cal&&((calHardUntil&&Date.now()>=calHardUntil)||(!calPausedAt&&!calRadioPausedAt&&Date.now()>=calUntil))){const n=Object.keys(bg).length;
+  if(cal&&Date.now()-calStartedAt>=STATIONARY_MS&&((calHardUntil&&Date.now()>=calHardUntil)||(!calPausedAt&&!calRadioPausedAt&&Date.now()>=calUntil))){const n=Object.keys(bg).length;
     finishCalibration(`Calibration stopped after ${CAL_WINDOW_MS/1000} s: ${n}/6 links calibrated. ${n>=3?'Tracking can use the calibrated links after fresh samples arrive.':'Fewer than three calibrated links; check radio errors and retry.'}`);
     return true;
   }return false;
@@ -133,7 +134,7 @@ function renderModel(){
   const message=m?.error||'';put('error',message);$('error').hidden=!message;
 }
 function render(s) {
-  state=s;if($('radio-readiness')){const recent=(s.radio||[]).filter(r=>r.recent>0).length;put('radio-readiness',`${recent}/6 link có CIR gần đây · ${s.calibrated_links??0}/6 đã hiệu chuẩn`);if($('radio-next'))put('radio-next',recent<3?'Chưa đủ link thật. Dừng tracking và mở Kiểm tra radio; không kéo dài hiệu chuẩn.':(s.calibrated_links??0)<3?'Có tín hiệu. Hiệu chuẩn phòng trống khi đã xác nhận hình học.':'Chờ phép đo mới phù hợp thuật toán đã chọn. Residual với pacing chậm chỉ phù hợp người đứng yên / di chuyển chậm.');}const online=s.online||[],reachable=config?.health?config.health.filter(h=>h&&['ready','wrong mode','wrong ID'].includes(h.status)).length:online.length,links=s.links||[],hasPosition=validPoint(s.position);
+  state=s;const linkBox=$('link-status-normal');if(linkBox){linkBox.replaceChildren(...linkIds.map((id,i)=>{const r=s.radio?.[i],x=document.createElement("span"),fresh=r?.lastAt&&Date.now()-r.lastAt<=15000;x.className="link-chip";x.dataset.linkState=fresh?"ok":r?.attempts?"weak":"idle";x.textContent=id+" · "+(fresh?"Có CIR":r?.attempts?"Chờ / lỗi":"Chưa đo");return x;}));}if($('radio-readiness')){const recent=(s.radio||[]).filter(r=>r.recent>0).length;put('radio-readiness',`${recent}/6 link có CIR gần đây · ${s.calibrated_links??0}/6 đã hiệu chuẩn`);if($('radio-next'))put('radio-next',recent<3?'Chưa đủ link thật. Dừng tracking và mở Kiểm tra radio; không kéo dài hiệu chuẩn.':(s.calibrated_links??0)<3?'Có tín hiệu. Hiệu chuẩn phòng trống khi đã xác nhận hình học.':'Chờ phép đo mới phù hợp thuật toán đã chọn. Residual với pacing chậm chỉ phù hợp người đứng yên / di chuyển chậm.');}const online=s.online||[],reachable=config?.health?config.health.filter(h=>h&&['ready','wrong mode','wrong ID'].includes(h.status)).length:online.length,links=s.links||[],hasPosition=validPoint(s.position);
   let [title,detail,tone]=statusDescription(s);if(hasPosition&&['fallback','hybrid'].includes(s.estimator)){title=s.estimator==='hybrid'?'Đang theo dõi · Kết hợp':'Đang theo dõi · Dự phòng';detail=s.execution==='browser'?'Định vị dự phòng trên trình duyệt.':'Định vị kết hợp các phép đo hợp lệ.';tone='warn';}put('status',title);put('status-detail',detail+(referenceMode==='occupied'&&!cal?' Experimental occupied-room reference: stationary people may be suppressed; accuracy unverified.':''));$('status-banner').dataset.tone=referenceMode==='occupied'&&tone==='good'?'warn':tone;
   put('position',hasPosition?s.position.map(fmt).join(', '):'—');put('position-note',hasPosition?'x, y · current estimate':'No current estimate');
   if(hasPosition&&$('passive-estimator').value==='classical'){put('status','Đang theo dõi · Phương sai CIR + PF');put('status-detail','Không CNN · chạy trên trình duyệt.');}if(hasPosition&&['robust-grid','residual-experimental','residual-grid-experimental'].includes(s.estimator)){put('status',s.estimator==='robust-grid'?'Đang theo dõi · Robust grid':'Đang theo dõi · Residual thử nghiệm');put('status-detail','Không CNN · ước lượng từ CIR thật; chưa xác nhận độ chính xác.'+(s.observation_max_age_ms>2500?' Cửa sổ chậm '+(s.observation_max_age_ms/1000)+' s; độ lệch thời gian '+((s.observation_span_ms||0)/1000).toFixed(1)+' s. Chỉ thử nghiệm đi chậm.':''));}put('unc',hasPosition?fmt(s.uncertainty_m):'—');put('links',(s.checked?links.length:'—')+' / 6');put('online',(s.checked?reachable:'—')+' / 4');
@@ -158,7 +159,7 @@ function render(s) {
   const seen=(s.radio||[]).filter(r=>r.successes>0).length;
   if(config?.scheduler){put('acquisition-mode',config.direct?'Thu CIR trực tiếp · '+config.directReason+(config.pacer?' · '+config.pacer.name+' · nghỉ '+config.pacer.lastRest+' ms':''):'Quét tự động Node 0');put('node-radio-summary',(config.radioHealth||[]).map(x=>`Node ${x.id}: TX done ${x.tx_done}, TX timeout ${x.tx_timeout}, RX frames ${x.rx_frames}, CIR failures ${x.cir_fail}`).join('\n')+'\n'+Object.entries(config.batchErrors||{}).map(([id,e])=>`Node ${id}: ${e}`).join('\n'));put('directed-summary',(config.direct?(config.plan?Array.from({length:6},(_,k)=>{const p=config.plan.find(p=>p.k===k);return [p.tx,p.rx];}):directed.slice(0,6)):directed).map(([tx,rx],i)=>{const r=directedStats[i];return `${tx} → ${rx}: ${r.successes}/${r.attempts} · ${r.at&&Date.now()-r.at<=3000?'fresh':'waiting/stale'}`;}).join('\n'));}
   put('radio-summary',`Có CIR gần đây: ${available}/6 · Ổn định (3 mẫu/45 giây): ${validated}/6 · Đã từng nhận: ${seen}/6. Hiệu chuẩn cần 3 link có CIR gần đây; CNN/phương sai cần 8 mẫu mới/link, residual cần 1 CIR mới + nền.`);
-  put('cal-notice',calPausedAt&&cal?'Tạm dừng hiệu chuẩn: đang khôi phục kết nối.':calRadioPausedAt&&cal?'Tạm dừng bộ đếm: đang tìm lại CIR thật.':cal?`Time remaining: ${Math.max(0,Math.ceil((calUntil-Date.now())/1000))} s. Failed attempts do not erase accepted samples.`:calNotice||'');
+  put('cal-notice',calPausedAt&&cal?'Tạm dừng hiệu chuẩn: đang khôi phục kết nối.':calRadioPausedAt&&cal?'Tạm dừng bộ đếm: đang tìm lại CIR thật.':cal?`Giữ môi trường đứng yên: tối thiểu ${Math.max(0,Math.ceil((calStartedAt+STATIONARY_MS-Date.now())/1000))} s còn lại; hạn thu ${Math.max(0,Math.ceil((calUntil-Date.now())/1000))} s. Failed attempts do not erase accepted samples.`:calNotice||'');
   const counts=linkIds.map((id,i)=>bg[i]?CAL_SAMPLES:Math.min(CAL_SAMPLES,s.calibration_progress?.[id]||0));
   const complete=counts.filter(v=>v===CAL_SAMPLES).length,total=counts.reduce((a,b)=>a+b,0),pct=Math.round(total/(pairs.length*CAL_SAMPLES)*100);
   put('progress',`${complete} / 6 links calibrated`);put('cal-count',`${pct}%`);width('cal-meter',pct);
@@ -167,7 +168,7 @@ function render(s) {
   put('reference-mode',referenceMode==='occupied'?'Experimental occupied-room reference: people present during capture may be treated as background. Not equivalent to empty-room calibration.':referenceMode==='empty'?`Empty-room reference (${CAL_SAMPLES} samples per link).`:'No reference selected.');
   $('cal').disabled=!config||Boolean(cal)||!readyRadio(config);put('cal',cal?'Đang hiệu chuẩn…':complete===6?'Hiệu chuẩn lại':'Hiệu chuẩn phòng trống');
   $('cal-occupied').disabled=!config||Boolean(cal)||!readyRadio(config);
-  $('finish-cal').hidden=!cal;$('finish-cal').disabled=!cal||complete<3;
+  $('finish-cal').hidden=!cal;$('finish-cal').disabled=(cal&&Date.now()-calStartedAt<STATIONARY_MS)||!cal||complete<3;
   $('download').disabled=!s.updatedAt&&!s.history?.length;$('clear-history').disabled=!s.history?.length;
   renderModel();draw(s);
 }
@@ -211,7 +212,7 @@ async function acquire(c,k,current,deadline=Infinity,direction=null){
 }
 function acceptFrame(k,samples,at){
     const rr=radio[k];rr.successes++;rr.lastAt=at;rr.error='';rr.hits=rr.hits.filter(t=>Date.now()-t<=LINK_FRESH_MS).slice(-LINK_TEST_SAMPLES+1);rr.hits.push(at);
-    if(cal){if(!bg[k]&&at>=(calStartedAt||calUntil-CAL_WINDOW_MS)){cal[k].push(samples);if(cal[k].length===CAL_SAMPLES)bg[k]=backgroundStats(cal[k]);}return;}
+    if(cal){if(at>=(calStartedAt||calUntil-CAL_WINDOW_MS)){cal[k].push(samples);if(cal[k].length>256)cal[k].shift();if(cal[k].length>=CAL_SAMPLES)bg[k]=backgroundStats(cal[k]);}return;}
     trimRing(k,at);rings[k].push(samples);ringTimes[k].push(at);if(rings[k].length>RING_SAMPLES){rings[k].shift();ringTimes[k].shift();}pendingFrames[k]={samples:samples,at};
     if(localCapture&&bg[k]&&rings[k].length===RING_SAMPLES&&ringTimes[k][0]>=localCapture.started)capturePending[k]={at,profiles:[samples,bg[k][0],stats(rings[k])[1],bg[k][1]]};
 }
@@ -230,10 +231,10 @@ async function directCycle(c,current){
   // One forward link per cycle; never repeat a stale sample as a new measurement.
   const slot=c.directIndex%6,dir=c.plan?.[slot],k=dir?.k??slot,[i,j]=dir?[ids.indexOf(dir.tx),ids.indexOf(dir.rx)]:pairs[k],r=radio[k];
   // Advance only after the guard; never alternate while a pulse is outstanding.
-  if(c.phaseTx!==null&&c.phaseTx!==undefined&&c.phaseTx!==ids[i]){c.phaseTx=ids[i];await sleep(3000);if(!current())return;}else c.phaseTx=ids[i];
+  if(c.phaseTx!==null&&c.phaseTx!==undefined&&c.phaseTx!==ids[i]){c.phaseTx=ids[i];await sleep(700);if(!current())return;}else c.phaseTx=ids[i];
   c.directIndex++;
   if(!c.online.includes(ids[i])||!c.online.includes(ids[j])){r.error='Endpoint offline';return;}
-  if(cal&&bg[k])return;
+  if(cal&&bg[k]&&Date.now()-calStartedAt>=STATIONARY_MS)return;
   if((c.directCooldown?.[k]??0)>Date.now()){r.error='Tạm nghỉ link lỗi; sẽ tự thử lại';return;}
   if(c.pacer&&!c.pacerModule.permitted(c.pacer,ids[i],ids[j],Date.now())){r.error="Radio đang nghỉ";return;}
   r.attempts++;const d=directedStats[k];d.attempts++;
@@ -307,7 +308,7 @@ async function cycle(c){
     if(!current())return;c.health=health;c.online=ids.filter((id,i)=>health[i].status==='ready');c.checked=true;c.healthAt=Date.now();
   }
   const online=c.online,frames={};
-  if(c.scheduler&&c.health&&online.length!==4){
+  if(c.scheduler&&c.health&&(c.health.some(h=>h.status==='wrong mode'||h.status==='wrong ID')||(!c.direct&&online.length!==4))){
     if(cal&&!calPausedAt){calPausedAt=Date.now();if(calRadioPausedAt){calUntil+=Date.now()-calRadioPausedAt;calRadioPausedAt=0;}}
     if(cal&&Date.now()-calPausedAt>30000){finishCalibration('Calibration aborted: devices not verified. Reconnect and retry.');bg={};referenceMode='none';}
     if(c.health.some(h=>h.status==='wrong mode'||h.status==='wrong ID')){bg={};if(cal)finishCalibration('Mode or ID changed. Reconnect and recalibrate.');referenceMode='none';}
@@ -317,6 +318,7 @@ async function cycle(c){
   }
   if(calPausedAt){calUntil+=Date.now()-calPausedAt;calPausedAt=0;calStartedAt=Date.now();}
 
+  if(c.scheduler&&!cal&&!Object.keys(bg).length&&!c.autoCalStarted&&readyRadio(c)&&$('geometry-confirm').checked){c.autoCalStarted=true;startCalibration('empty',true);return;}
   const publish=()=>{if(cal||!Object.keys(bg).length){const s=base(online,true);render({...s,status:cal?'calibrating':'uncalibrated',updatedAt:Date.now()});}};
   put('connection',online.length?`${online.length}/4 đúng Passive · ${c.direct?'Thu CIR trực tiếp':'Quét CIR tự động'}`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
   if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
@@ -344,7 +346,7 @@ async function cycle(c){
   else for(let k=0;k<pairs.length;k++){
     if(!current())return;
     if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
-    if(cal&&bg[k])continue;
+    if(cal&&bg[k]&&Date.now()-calStartedAt>=STATIONARY_MS)continue;
     const [i,j]=pairs[k],r=radio[k];
     if(!online.includes(ids[i])||!online.includes(ids[j])){r.error='Endpoint offline';rings[k]=[];publish();continue;}
     const deadline=cal?calUntil:Infinity;
@@ -356,7 +358,7 @@ async function cycle(c){
     if(a){
       const now=Date.now();r.successes++;r.lastAt=now;r.error='';r.hits=r.hits.filter(t=>now-t<=LINK_FRESH_MS).slice(-LINK_TEST_SAMPLES+1);r.hits.push(now);
       frames[k]=a;rings[k].push(a);if(rings[k].length>RING_SAMPLES)rings[k].shift();
-      if(cal&&!bg[k]){cal[k].push(a);if(cal[k].length===CAL_SAMPLES)bg[k]=backgroundStats(cal[k]);}
+      if(cal){cal[k].push(a);if(cal[k].length>256)cal[k].shift();if(cal[k].length>=CAL_SAMPLES)bg[k]=backgroundStats(cal[k]);}
     }else{
       r.error=result.error;rings[k]=[]; // Keep calibration samples, not the live consecutive ring.
       if(r.attempts===1||r.attempts%10===0)console.warn(`[UWB] ${linkIds[k]}: ${r.error}`);
@@ -366,7 +368,7 @@ async function cycle(c){
     await sleep(a?45:65);
   }
   if(!current())return;
-  if(cal&&Object.keys(bg).length===6){finishCalibration('All six links calibrated. Collecting eight fresh samples per link for tracking.');render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
+  if(cal&&Object.keys(bg).length===6&&Date.now()-calStartedAt>=STATIONARY_MS){finishCalibration('All six links calibrated. Collecting eight fresh samples per link for tracking.');render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
   if(expireCalibration()){render({...base(online,true),status:'insufficient',updatedAt:Date.now()});return;}
   let s=base(online,true);s.updatedAt=Date.now();
   if(cal)s.status='calibrating';
@@ -424,12 +426,12 @@ $('connect').addEventListener('submit',async e=>{
 $('disconnect').addEventListener('click',()=>{
   ++epoch;++modelRequest;connecting=false;localCapture=null;capturePending={};if(config){const old=config;old.controller.abort();void fetch(old.ips[0]+'/scan?run=0',{method:'POST',headers:{'X-UWB-Request':'1'},signal:AbortSignal.timeout(1200)}).catch(()=>{});}config=null;bg={};cal=null;calPausedAt=0;calRadioPausedAt=0;calUntil=0;calNotice='';referenceMode='none';resetRadio();pf=null;rings=pairs.map(()=>[]);markGap();controls();render({...base(),status:'idle'});put('connection','Disconnected. Live acquisition stopped. Reconnect to start a new session.');
 });
-function startCalibration(mode){
+function startCalibration(mode,automatic=false){
   if(!config||cal||!['empty','occupied'].includes(mode))return;
   if(!readyRadio(config)){put('cal-notice','Cần ít nhất 3 link có mẫu CIR thật trong 45 giây và cả 4 ESP32 đúng Passive.');return;}
   if(config.scheduler&&!$('geometry-confirm').checked){put('cal-notice','Xác nhận bố trí Anchor trên sơ đồ trước khi hiệu chuẩn.');return;}
   const prompt=mode==='empty'?'Confirm the room is empty. This will replace the background calibration and clear the trajectory.':'Experimental occupied-room reference: keep people still while capturing. People already present may be absorbed into the background. This is not validated empty-room tracking. Continue?';
-  if(!confirm(prompt))return;
+  if(!automatic&&!confirm(prompt))return;
   ++epoch;calPausedAt=0;calRadioPausedAt=0;calStartedAt=Date.now();calHardUntil=calStartedAt+CAL_MAX_MS;referenceMode=mode;cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;calNotice='';
   // Never overwrite or delete a saved empty-room reference with occupied-room data.
   if(mode==='empty'){try{localStorage.removeItem(key());}catch{}}
@@ -438,7 +440,7 @@ function startCalibration(mode){
 $('cal').addEventListener('click',()=>startCalibration('empty'));
 $('cal-occupied').addEventListener('click',()=>startCalibration('occupied'));
 $('finish-cal').addEventListener('click',()=>{
-  if(!config||!cal||Object.keys(bg).length<3)return;
+  if(!config||!cal||Object.keys(bg).length<3||Date.now()-calStartedAt<STATIONARY_MS)return;
   ++epoch;finishCalibration('Partial calibration accepted. Collecting eight fresh samples per calibrated link.');render({...base(config.online,config.checked),status:'insufficient',updatedAt:Date.now()});
 });
 if(typeof window!=='undefined'){window.addEventListener('storage',e=>{if(e.key==='uwb-stop-tracking'&&(config||connecting))$('disconnect').click();});window.addEventListener('pagehide',()=>{if(config){const c=config;config=null;c.controller.abort();void fetch(c.ips[0]+'/scan?run=0',{method:'POST',headers:{'X-UWB-Request':'1'},keepalive:true}).catch(()=>{});}});}

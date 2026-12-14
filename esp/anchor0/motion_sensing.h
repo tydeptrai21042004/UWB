@@ -36,9 +36,15 @@ static void registerSensingEndpoints(){
         // Do not accept a new role over an outstanding initiator lease.
         if(motionArmed&&motionInitiator&&(int32_t)(millis()-motionUntil)<0){server.send(409);return;}
         motionStop();motionPeer=(uint8_t)p.toInt();motionToken=(uint32_t)raw;motionCount=0;
-        motionInitiator=role=="tag";motionUntil=millis()+(motionInitiator?1200:5000);
+        motionInitiator=role=="tag";motionUntil=millis()+(motionInitiator?2200:6000);
         DW1000Ranging.setSensingPeer(motionInitiator,motionPeer);motionArmed=true;
         server.send(200,"application/json",String("{\"ok\":true,\"token\":")+motionToken+"}");
+    });
+    server.on("/sense-status",HTTP_ANY,[]{
+        if(!permit())return;
+        uint32_t v[5];DW1000Ranging.sensingCounters(v);
+        String s=String("{\"id\":")+NODE_ID+",\"boot\":"+bootId+",\"token\":"+motionToken+",\"peer\":"+motionPeer+",\"armed\":"+(motionArmed?"true":"false")+",\"initiator\":"+(motionInitiator?"true":"false")+",\"rows\":"+motionCount+",\"poll_attempts\":"+v[0]+",\"rx_callbacks\":"+v[1]+",\"poll_rx\":"+v[2]+",\"range_rx\":"+v[3]+",\"rejected\":"+v[4]+"}";
+        server.send(200,"application/json",s);
     });
     server.on("/sense-read",HTTP_ANY,[]{
         if(!permit())return;
@@ -50,9 +56,9 @@ static void registerSensingEndpoints(){
 }
 static void sensingLoop(){
     if(motionArmed&&(int32_t)(millis()-motionUntil)>=0)motionStop();
-    if(motionArmed){DW1000.pollInterrupt();DW1000Ranging.loop();}
+    if(motionArmed){DW1000.pollSensingInterrupt();DW1000Ranging.loop();}
     server.handleClient();
     if(motionArmed&&(int32_t)(millis()-motionUntil)>=0)motionStop();
-    if(motionArmed){DW1000.pollInterrupt();DW1000Ranging.loop();}
+    if(motionArmed){DW1000.pollSensingInterrupt();DW1000Ranging.loop();}
     else delay(1);
 }

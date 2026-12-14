@@ -22,7 +22,7 @@ export function measuredRangeBias(rows,anchors,point){
 }
 
 // Per-session stationary range noise; not an absolute distance/bias calibration.
-export const NOISE_DURATION_MS=10000;
+export const NOISE_DURATION_MS=30000;
 export function stationaryNoise(rows){
  const a=Array.isArray(rows)?rows.filter(v=>Number.isFinite(v)&&v>0&&v<=100):[];
  if(a.length<5)return {valid:false,n:a.length,reason:'insufficient samples'};

@@ -83,6 +83,7 @@ public:
 	static void    generalStart();
 	static void setSensingPeer(bool initiator, uint8_t peer);
 	static void stopSensingPeer();
+    static void sensingCounters(uint32_t* out);
 	static void    startAsAnchor(char address[], const byte mode[], const bool randomShortAddress = true);
 	static void    startAsTag(char address[], const byte mode[], const bool randomShortAddress = true);
 	static boolean addNetworkDevices(DW1000Device* device, boolean shortAddress);

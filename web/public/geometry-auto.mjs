@@ -1,12 +1,12 @@
 import {IDS,PAIRS,direction,baseline,pairDistances,geometry,measurePair} from './motion-core.mjs';
 import {synchronize} from './device-mode.mjs';
-export async function calibrateRanges(boards,{req,wait,alive=()=>true,token,report=()=>{},tag=4,active2d=false}){
+export async function calibrateRanges(boards,{req,wait,alive=()=>true,token,report=()=>{},tag=4,active2d=false,onEvent=()=>{}}){
  const ids=IDS.filter(id=>!active2d||id!==tag),pairs=PAIRS.filter(p=>p.every(id=>ids.includes(id))),bases={},samples={};
  boards=await synchronize(boards,'sensing',tag,{req,wait,alive,report});
  await Promise.all(boards.map(b=>req(b.ip,'/sense-role?role=stop',{method:'POST',headers:{'X-UWB-Request':'1'}})));
  for(let pass=0;pass<2&&alive();pass++)for(const [a,b] of pairs.flatMap(([a,b])=>[[a,b],[b,a]])){
   if(!alive())throw Error('Đã dừng');const k=direction(a,b);if(bases[k])continue;report(`Đo hình học ${a} → ${b} · lượt ${pass+1}/2`);
-  const rows=await measurePair(boards,a,b,{req,wait,alive,token:token(),dwell:1050});samples[k]=[...(samples[k]||[]),...rows];const base=baseline(samples[k]);if(base)bases[k]=base;
+  const rows=await measurePair(boards,a,b,{req,wait,alive,token:token(),dwell:1800,onEvent:e=>onEvent({tx:a,rx:b,...e})});samples[k]=[...(samples[k]||[]),...rows];const base=baseline(samples[k]);if(base)bases[k]=base;
  }
  if(!alive())throw Error('Đã dừng');return {boards,bases,ds:pairDistances(bases)};
 }

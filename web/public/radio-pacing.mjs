@@ -5,7 +5,7 @@ export function newPacer(name='stable'){return {name,until:0,links:{},nodes:{},l
 export function permitted(p,tx,rx,now){return now>=Math.max(p.until,p.nodes['tx'+tx]?.until??0,p.nodes['rx'+rx]?.until??0,p.links[tx+','+rx]?.until??0);}
 export function paceResult(p,tx,rx,{ok,txFailed=false,rxMiss=false,round=false},now){const cfg=pacingProfile(p.name),key=tx+','+rx;const l=p.links[key]??{fails:0};l.fails=ok?0:l.fails+1;l.until=now+(l.fails>=3?Math.min(15000,5000*2**(l.fails-3)):0);p.links[key]=l;
  for(const [key,bad,good] of [['tx'+tx,txFailed,ok],['rx'+rx,rxMiss,ok]]){const n=p.nodes[key]??{fails:0,until:0};if(good){n.fails=0;n.until=0;}else if(bad){n.fails++;if(n.fails>=2)n.until=now+Math.min(15000,2000*2**(n.fails-2));}p.nodes[key]=n;}
- p.lastRest=Math.max(ok?cfg.rest:Math.min(15000,cfg.fail*2**Math.min(3,l.fails-1)),round?cfg.round:0);p.until=now+p.lastRest;return p.lastRest;
+ p.lastRest=Math.max(cfg.rest,round?cfg.round:0);p.until=now+p.lastRest;return p.lastRest;
 }
 
 // Six unordered pairs; lock one measured direction per session. Reverse CIR is

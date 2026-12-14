@@ -68,12 +68,12 @@ test('delayed CIR beyond old 350ms budget is retrieved with matching sequence',a
 });
 test('occupied-room reference uses five genuine samples, is marked experimental and never persisted',async()=>{
   const f=fixture();f.run('startCalibration("occupied")');assert.equal(f.run('referenceMode'),'occupied');
-  for(let i=0;i<5;i++)await f.step();assert.equal(f.run('Object.keys(bg).length'),6);assert.equal(f.run('cal'),null);
+  for(let i=0;i<5;i++)await f.step();assert.equal(f.run('Object.keys(bg).length'),6);assert.notEqual(f.run('cal'),null);f.advance(30000);await f.step();assert.equal(f.run('cal'),null);
   assert.equal(f.run('base().reference_mode'),'occupied');assert.equal(f.writes.length,0);assert.equal(f.removals.length,0);
 });
 test('empty-room reference persists only after all six links collect five samples',async()=>{
   const f=fixture();f.run('startCalibration("empty")');for(let i=0;i<4;i++)await f.step();assert.equal(f.writes.length,0);
-  await f.step();assert.equal(f.writes.length,1);assert.equal(f.run('Object.keys(bg).length'),6);
+  await f.step();assert.equal(f.writes.length,0);assert.notEqual(f.run('cal'),null);f.advance(30000);await f.step();assert.equal(f.writes.length,1);assert.equal(f.run('Object.keys(bg).length'),6);
 });
 test('all 404 responses cannot fabricate calibration or inference',async()=>{
   const f=fixture();f.run('startCalibration("occupied")');f.setHandler((...a)=>{if(a[2].startsWith('/cir'))throw notFound();return f.ok(...a);});
@@ -104,7 +104,7 @@ test('zero scheduled CIR triggers explicit scan stop before direct pulse',async(
 });
 test('direct fallback calibrates only genuine forward CIR and preserves minimum ring size',async()=>{
   const f=fixture();f.run('config.scheduler=true;config.tag=4;cal=pairs.map(()=>[]);calUntil=Date.now()+CAL_WINDOW_MS;referenceMode="empty";');
-  await f.run('enableDirect(config,()=>true,"test")');for(let i=0;i<30;i++)await f.step();assert.equal(f.run('Object.keys(bg).length'),6);assert.equal(f.run('cal'),null);assert.equal(f.run('rings.every(r=>r.length===0)'),true);
+  await f.run('enableDirect(config,()=>true,"test")');for(let i=0;i<30;i++)await f.step();assert.equal(f.run('Object.keys(bg).length'),6);f.advance(30000);await f.step();assert.equal(f.run('cal'),null);assert.equal(f.run('rings.every(r=>r.length===0)'),true);
 });
 test('failed scan stop prevents direct radio transmission',async()=>{
   const f=fixture();f.setHandler((_c,i,path)=>{if(path==='/scan?run=0')throw Error('timeout');return f.ok(_c,i,path);});

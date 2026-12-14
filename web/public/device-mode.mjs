@@ -25,7 +25,7 @@ export async function synchronize(boards,mode,tag,{req=request,alive=()=>true,wa
  // Stop the passive coordinator before mode writes. Even if the response is lost,
  // allow its existing five-second lease to expire before switching radio roles.
  const coordinator=boards.find(b=>b.h.id===0);if(['passive','light'].includes(coordinator.h.mode)){try{await post(coordinator,'/scan?run=0');}catch{}await wait(5500);check();}
- if(boards.some(b=>b.h.mode==='sensing')){await Promise.all(boards.filter(b=>b.h.mode==='sensing').map(async b=>{try{await post(b,'/sense-role?role=stop');}catch{}}));await wait(1500);check();}
+ if(boards.some(b=>b.h.mode==='sensing')){await Promise.all(boards.filter(b=>b.h.mode==='sensing').map(async b=>{try{await post(b,'/sense-role?role=stop');}catch{}}));await wait(2400);check();}
  const oldTags=boards.filter(b=>b.h.mode==='active'&&b.h.role==='tag'&&(mode!=='active'||b.h.id!==tag));
  for(const b of oldTags)await ensure(b);
  const rest=boards.filter(b=>!oldTags.includes(b)&&(mode!=='active'||b.h.id!==tag));await Promise.all(rest.map(ensure));check();
