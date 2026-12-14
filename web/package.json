@@ -9,6 +9,6 @@
   "scripts": {
     "start": "node local.mjs",
     "dev": "node local.mjs",
-    "test": "node --test tests/passive-js.test.mjs tests/calibration-ui.test.mjs tests/active.test.mjs tests/dual-mode.test.mjs tests/fallback.test.mjs tests/stable-mode.test.mjs tests/radio-diagnostics.test.mjs"
+    "test": "node --test tests/passive-js.test.mjs tests/calibration-ui.test.mjs tests/active.test.mjs tests/dual-mode.test.mjs tests/fallback.test.mjs tests/stable-mode.test.mjs tests/radio-diagnostics.test.mjs tests/motion-sensing.test.mjs tests/four-modes.test.mjs tests/ui-mode.test.mjs"
   }
 }

@@ -194,6 +194,13 @@ struct __attribute__((packed)) Frame {uint16_t magic; uint8_t src,dst; uint32_t 
 struct __attribute__((packed)) Report {char magic[4]; uint32_t seq; uint8_t tx,rx; uint16_t count; float magnitude[128];};
 static_assert(sizeof(Report)==524,"CIR1 layout");
 bool readCIR(Report& r);
+struct PowerReport {uint32_t seq,at; float rx,fp,quality; bool valid;};
+static PowerReport powerReports[5]={};
+static void capturePower(uint8_t src,uint32_t seq,bool ldeReady){
+ float rx=DW1000.getReceivePower(), fp=ldeReady?DW1000.getFirstPathPower():NAN, q=DW1000.getReceiveQuality();
+ powerReports[src]={seq,millis(),rx,fp,q,(isfinite(rx)&&rx>=-150&&rx<=20)||(isfinite(fp)&&fp>=-150&&fp<=20)||(isfinite(q)&&q>0&&q<=100000)};
+}
+static String powerNumber(float v,bool quality=false){return isfinite(v)&&(quality?(v>0&&v<=100000):(v>=-150&&v<=20))?String(v,3):String("null");}
 static uint32_t txAt=0; static Feedback lastFeedback={}; static bool haveFeedback=false;
 static Report latest; static bool haveCIR=false; static uint32_t cirAt=0;
 // Coordinator owns the radio schedule. Reverse links are diagnostics only.
@@ -352,7 +359,7 @@ static void serviceRadio(){
   if(f.magic==0x5544&&f.src==0&&f.dst==NODE_ID&&NODE_ID!=0&&SLOT_TX[f.seq%12]==NODE_ID){
    if(!commandSeen||f.seq!=lastCommand){commandSeen=true;lastCommand=f.seq;replySeq=f.seq;replyDst=SLOT_RX[f.seq%12];replyAt=millis()+12;pendingReply=true;}
   }else if(f.magic==0x5543&&f.dst==NODE_ID&&known(f.src)&&f.src!=NODE_ID){
-   memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=ldeReady&&readCIR(r);if(valid)++dbg.cirGood;else ++dbg.cirBad;
+   if(lightBoot){capturePower(f.src,f.seq,ldeReady);}else{memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=ldeReady&&readCIR(r);if(valid)++dbg.cirGood;else ++dbg.cirBad;}
   }else ++dbg.rxOther;
  }else ++dbg.rxBadLength;
  if(valid){latest=r;haveCIR=true;cirAt=millis();batchReports[r.tx]=r;batchAt[r.tx]=cirAt;batchValid[r.tx]=true;++batchCount[r.tx];}
@@ -372,11 +379,12 @@ bool authorized(){
  return true;
 }
 void configureHTTP(){const char* headers[]={"Origin","X-UWB-Request","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
- registerModeEndpoint(http,"passive",NODE_ID);
+ registerModeEndpoint(http,lightBoot?"light":"passive",NODE_ID);
+ http.on("/power",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}if(!lightBoot){http.send(409);return;}String tx=http.arg("tx");if(tx!="0"&&tx!="1"&&tx!="2"&&tx!="4"){http.send(400);return;}uint8_t src=tx.toInt();const auto& r=powerReports[src];if(!r.valid||millis()-r.at>1500||http.arg("seq")!=String(r.seq)){http.send(404);return;}String out=String("{\"id\":")+NODE_ID+",\"tx\":"+src+",\"boot\":"+bootId+",\"seq\":"+r.seq+",\"age_ms\":"+(millis()-r.at)+",\"rx_dbm\":"+powerNumber(r.rx)+",\"fp_dbm\":"+powerNumber(r.fp)+",\"quality\":"+powerNumber(r.quality,true)+"}";http.send(200,"application/json",out);});
  http.on("/scan",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}if(NODE_ID!=0){http.send(400,"text/plain","Coordinator is Node 0");return;}if(http.arg("run")!="1"&&http.arg("run")!="0"){http.send(400);return;}uint32_t now=millis();if(http.arg("run")=="1"){if(manualQueued||transmitting){http.send(409,"text/plain","Radio busy");return;}if(!scanning(now))nextSlotAt=now;scanEnabled=true;scanLease=now+LEASE_MS;}else scanEnabled=false;http.send(200,"application/json","{\"ok\":true}");});
  http.on("/batch",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}String out="{\"id\":"+String(NODE_ID)+",\"boot\":"+String(bootId)+",\"scan_seq\":"+String(scanSeq)+",\"scanning\":"+(scanning(millis())?"true":"false")+",\"tx_done\":"+String(dbg.txDone)+",\"tx_timeout\":"+String(dbg.txTimeout)+",\"rx_frames\":"+String(dbg.rxFrames)+",\"cir_fail\":"+String(dbg.cirBad)+",\"radio_phase\":\""+radioPhaseName()+"\",\"sys_status\":"+String(radioStatus)+",\"timeout_status\":"+String(timeoutStatus)+",\"timeout_state\":"+String(timeoutState)+",\"sys_state\":"+String(hardwareState)+",\"rx_watchdog\":"+String(rxWatchdog)+",\"rx_resets\":"+String(rxResets)+",\"radio_reinits\":"+String(radioReinits)+",\"irq_misses\":"+String(irqMisses)+",\"rx_errors\":"+String(rxErrorCount)+",\"rx_fcs_good\":"+String(rxFcsGood)+",\"rx_lde_miss\":"+String(rxLdeMiss)+",\"last_rx_error_status\":"+String(lastRxError)+",\"last_rx_error_state\":"+String(lastRxErrorState)+",\"last_rx_good_status\":"+String(lastRxGood)+",\"rx_error_bits\":[";for(unsigned k=0;k<8;k++){if(k)out+=',';out+=String(rxErrorBits[k]);}out+="],\"reports\":[";out.reserve(6800);bool comma=false;for(int src=0;src<5;src++){if(!batchValid[src]||millis()-batchAt[src]>3000)continue;if(comma)out+=',';comma=true;out+="{\"tx\":"+String(src)+",\"seq\":"+String(batchReports[src].seq)+",\"count\":"+String(batchCount[src])+",\"age_ms\":"+String(millis()-batchAt[src])+",\"samples\":[";for(int k=0;k<128;k++){if(k)out+=',';out+=String(batchReports[src].magnitude[k],5);}out+="]}";}out+="]}";http.send(200,"application/json",out);});
 
- http.on("/health",HTTP_ANY,[]{if(!authorized())return;++dbg.httpHealth;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"mode\":\"passive\",\"id\":")+NODE_ID+",\"tag_id\":"+selectedTag+",\"role\":\"fixed\",\"radio_rev\":\"half-duplex-v2\"}");});
+ http.on("/health",HTTP_ANY,[]{if(!authorized())return;++dbg.httpHealth;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"mode\":\"")+(lightBoot?"light":"passive")+"\",\"id\":"+NODE_ID+",\"tag_id\":"+selectedTag+",\"role\":\"fixed\",\"radio_rev\":\"half-duplex-v2\"}");});
  http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;++dbg.httpPulse;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(scanning(millis())||pendingReply||manualQueued||transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){++dbg.pulseRejected;http.send(400,"text/plain","Invalid pulse");return;}manualSeq=(uint32_t)seq;manualDst=(uint8_t)dst;manualQueued=true;http.send(200,"application/json","{\"ok\":true}");});
  http.on("/cir",HTTP_ANY,[]{if(!authorized())return;++dbg.httpCIR;if(http.method()!=HTTP_GET){http.send(405);return;}if(!haveCIR||millis()-cirAt>1500||http.arg("seq")!=String(latest.seq)||http.arg("tx")!=String(latest.tx)){++dbg.cirMiss;http.send(404,"text/plain","No fresh matching CIR");return;}String out="{\"samples\":[";out.reserve(2200);for(int k=0;k<128;k++){if(k)out+=',';out+=String(latest.magnitude[k],5);}out+="]}";http.send(200,"application/json",out);});
  http.on("/feedback",HTTP_ANY,[]{if(!authorized())return;++dbg.httpFeedback;if(http.method()!=HTTP_POST){http.send(405);return;}Feedback f;String cmd=http.arg("cmd");if(!parseFeedback(cmd.c_str(),f)||!newerFeedback(f,lastFeedback,haveFeedback)){++dbg.feedbackRejected;http.send(400);return;}f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);http.send(200,"application/json","{\"ok\":true}");});}

@@ -75,12 +75,14 @@ class DW1000RangingClass {
 public:
 	//variables
 	// data buffer
-	static byte data[LEN_DATA];
+	static byte data[LEN_DATA+2]; // driver writes two FCS padding bytes
 	
 	//initialisation
 	static void    initCommunication(uint8_t myRST = DEFAULT_RST_PIN, uint8_t mySS = DEFAULT_SPI_SS_PIN, uint8_t myIRQ = 2);
 	static void    configureNetwork(uint16_t deviceAddress, uint16_t networkId, const byte mode[]);
 	static void    generalStart();
+	static void setSensingPeer(bool initiator, uint8_t peer);
+	static void stopSensingPeer();
 	static void    startAsAnchor(char address[], const byte mode[], const bool randomShortAddress = true);
 	static void    startAsTag(char address[], const byte mode[], const bool randomShortAddress = true);
 	static boolean addNetworkDevices(DW1000Device* device, boolean shortAddress);
@@ -142,6 +144,7 @@ private:
 	static void (* _handleInactiveDevice)(DW1000Device*);
 	
 	//sketch type (tag or anchor)
+	static bool _fixedSensingPeer;
 	static int16_t          _type; //0 for tag and 1 for anchor
 	// TODO check type, maybe enum?
 	// message flow state

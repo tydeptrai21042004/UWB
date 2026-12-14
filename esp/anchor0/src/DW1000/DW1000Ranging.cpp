@@ -29,6 +29,7 @@
 
 #include "DW1000Ranging.h"
 #include "DW1000Device.h"
+#include <math.h>
 
 DW1000RangingClass DW1000Ranging;
 
@@ -65,7 +66,8 @@ int16_t            DW1000RangingClass::counterForBlink = 0; // TODO 8 bit?
 
 
 // data buffer
-byte          DW1000RangingClass::data[LEN_DATA];
+byte          DW1000RangingClass::data[LEN_DATA+2];
+bool DW1000RangingClass::_fixedSensingPeer = false;
 // reset line to the chip
 uint8_t   DW1000RangingClass::_RST;
 uint8_t   DW1000RangingClass::_SS;
@@ -222,6 +224,27 @@ void DW1000RangingClass::startAsTag(char address[], const byte mode[], const boo
 	Serial.println("### TAG ###");
 }
 
+// Sensing-only role changes: same configured radio, exactly one known peer.
+void DW1000RangingClass::stopSensingPeer() {
+    DW1000.idle(); DW1000.clearAllStatus();
+    _sentAck=false; _receivedAck=false; _networkDevicesNumber=0;
+    _fixedSensingPeer=false; _type=ANCHOR; _protocolFailed=false;
+}
+void DW1000RangingClass::setSensingPeer(bool initiator, uint8_t peer) {
+    stopSensingPeer();
+    _fixedSensingPeer=true; _type=initiator?TAG:ANCHOR;
+    byte addr[8]={(byte)(peer+1),0xA5,0,0,0,0,0,1};
+    byte shortAddr[2]={(byte)(peer+1),0xA5};
+    DW1000Device device(addr,shortAddr);
+    device.setReplyTime(DEFAULT_REPLY_DELAY_TIME); device.noteActivity();
+    addNetworkDevices(&device, true);
+    _expectedMsgId=initiator?POLL_ACK:POLL;
+    _replyDelayTimeUS=DEFAULT_REPLY_DELAY_TIME; _timerDelay=DEFAULT_TIMER_DELAY;
+    _lastDistantDevice=0; counterForBlink=1; timer=millis(); noteActivity();
+    receiver();
+}
+extern void sensingCaptureRange(const byte* address, float distance, float rx, float fp, float quality);
+
 boolean DW1000RangingClass::addNetworkDevices(DW1000Device* device, boolean shortAddress) {
 	boolean   addDevice = true;
 	//we test our network devices array to check
@@ -240,7 +263,7 @@ boolean DW1000RangingClass::addNetworkDevices(DW1000Device* device, boolean shor
 		
 	}
 	
-	if(addDevice) {
+	if(addDevice && _networkDevicesNumber < MAX_DEVICES) {
 		device->setRange(0);
 		memcpy(&_networkDevices[_networkDevicesNumber], device, sizeof(DW1000Device));
 		_networkDevices[_networkDevicesNumber].setIndex(_networkDevicesNumber);
@@ -368,6 +391,7 @@ int16_t DW1000RangingClass::detectMessageType(byte datas[]) {
 		//we have a short mac frame message (poll, range, range report, etc..)
 		return datas[SHORT_MAC_LEN];
 	}
+	return -1;
 }
 
 void DW1000RangingClass::loop() {
@@ -451,7 +475,11 @@ void DW1000RangingClass::loop() {
 		DW1000.getData(data, LEN_DATA);
 		
 		int messageType = detectMessageType(data);
-		
+        if (_fixedSensingPeer) {
+            if (data[0]!=FC_1 || data[1]!=FC_2_SHORT || DW1000.getDataLength()!=LEN_DATA) return;
+            if (messageType!=POLL && messageType!=POLL_ACK && messageType!=RANGE && messageType!=RANGE_REPORT && messageType!=RANGE_FAILED) return;
+            if ((messageType==POLL || messageType==RANGE) && data[SHORT_MAC_LEN+1]!=1) return;
+        }
 		//we have just received a BLINK message from tag
 		if(messageType == BLINK && _type == ANCHOR) {
 			byte address[8];
@@ -594,11 +622,18 @@ void DW1000RangingClass::loop() {
 									}
 								}
 								
-								myDistantDevice->setRXPower(DW1000.getReceivePower());
-								myDistantDevice->setRange(distance);
-								
-								myDistantDevice->setFPPower(DW1000.getFirstPathPower());
-								myDistantDevice->setQuality(DW1000.getReceiveQuality());
+								if (_fixedSensingPeer) {
+                                    const float rx=DW1000.getReceivePower(), fp=DW1000.getFirstPathPower(), q=DW1000.getReceiveQuality();
+                                    sensingCaptureRange(myDistantDevice->getByteShortAddress(), distance, rx, fp, q);
+                                    // Legacy report has int16 fixed-point fields. Do not cast NaN or overflow.
+                                    myDistantDevice->setRXPower(isfinite(rx)&&rx>=-150&&rx<=20?rx:-150);
+                                    myDistantDevice->setRange(isfinite(distance)&&distance>0&&distance<=100?distance:0);
+                                } else {
+                                    myDistantDevice->setRXPower(DW1000.getReceivePower());
+                                    myDistantDevice->setRange(distance);
+                                    myDistantDevice->setFPPower(DW1000.getFirstPathPower());
+                                    myDistantDevice->setQuality(DW1000.getReceiveQuality());
+                                }
 								
 								//we send the range to TAG
 								transmitRangeReport(myDistantDevice);
@@ -734,6 +769,13 @@ void DW1000RangingClass::resetInactive() {
 }
 
 void DW1000RangingClass::timerTick() {
+    if (_fixedSensingPeer) {
+        if (_type==TAG && _networkDevicesNumber==1) {
+            _expectedMsgId=POLL_ACK;
+            transmitPoll(nullptr);
+        }
+        return; // no discovery or peer eviction during a sensing slot
+    }
 	if(_networkDevicesNumber > 0 && counterForBlink != 0) {
 		if(_type == TAG) {
 			_expectedMsgId = POLL_ACK;

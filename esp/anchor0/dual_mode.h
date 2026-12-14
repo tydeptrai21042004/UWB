@@ -3,6 +3,8 @@
 #include "Preferences.h"
 #include "WebServer.h"
 extern bool activeBoot;
+extern bool sensingBoot;
+extern bool lightBoot;
 extern uint8_t selectedTag;
 int anchorSlot(uint8_t node);
 void activeSetup(); void activeLoop();
