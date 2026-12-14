@@ -12,3 +12,9 @@ export function filterRange(state,value,at,profile='stable'){
  const filtered=base?accepted?base.filtered+alpha*(value-base.filtered):base.filtered:value;
  return {at,history:next,filtered,candidate:outlier&&!persistent?value:null,accepted,scale:Math.max(.15,Math.min(2, next.length>=3?mad(next):.45)),quality:accepted?1:.2};
 }
+
+// Measured point calibration: range offset only, never use a predicted position as truth.
+export function measuredRangeBias(rows,anchors,point){
+ if(!Array.isArray(rows)||rows.length!==3||!Array.isArray(anchors)||anchors.length!==3||!Array.isArray(point)||point.length!==2||!point.every(Number.isFinite))throw Error('Invalid measured reference');
+ return rows.map((a,i)=>{if(!Array.isArray(a)||a.length<15||!a.every(x=>Number.isFinite(x)&&x>0&&x<=100))throw Error('Need 15 fresh ranges per anchor');const truth=Math.hypot(point[0]-anchors[i][0],point[1]-anchors[i][1]);if(truth<.3)throw Error('Reference must be at least 0.3 m from anchors');const bias=median(a)-truth,spread=mad(a);if(Math.abs(bias)>2||spread>.25)throw Error('Unstable or excessive range bias; verify geometry and LoS');return {bias,spread,n:a.length};});
+}

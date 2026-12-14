@@ -35,3 +35,14 @@ test('node-wide TX cooldown affects other outgoing links, not unrelated nodes',(
 test('pacing benchmark uses six delays and returns evidence for every block',async()=>{const {d}=mock();const r=await d.pacing({paths:[[0,1]],attempts:1,reverse:true});assert.deepEqual(r.blocks.map(b=>b.settle),[3000,2000,1500,700,300,180]);assert.ok(r.blocks.every(b=>b.rows.length===1));});
 test('unrelated wrong-mode node does not block a selected compatible pair',async()=>{const {d}=mock({wrong:true});const r=await d.direct({paths:[[0,2]],attempts:1});assert.equal(r.rows.length,1);assert.equal(r.rows[0].ok,true);});
 test('all-path direct skips unavailable directions instead of counting false failures',async()=>{const {d}=mock({wrong:true});const r=await d.direct({attempts:1});assert.equal(r.rows.length,6);assert.equal(r.skipped.length,6);});
+
+import {directionPlan,storedDirections} from '../public/radio-pacing.mjs';
+import {measuredRangeBias} from '../public/signal-filter.mjs';
+test('direction selection locks six distinct pairs and requires measured reverse evidence',()=>{
+ const rows=Array.from({length:5},()=>({tx:4,rx:0,ok:true,tx_delta:{tx_done:1,tx_timeout:0}}));
+ let p=directionPlan(rows);assert.equal(p.length,6);assert.equal(p.find(x=>x.k===2).tx,4);assert.equal(new Set(p.map(x=>x.k)).size,6);assert.deepEqual(p.map(x=>x.tx),p.map(x=>x.tx).sort((a,b)=>a-b));assert.equal(directionPlan(rows.slice(0,2)).find(x=>x.k===2).tx,0);
+ const store={getItem:()=>JSON.stringify({at:100,ips,rows})};assert.equal(storedDirections(ids.map(i=>'http://'+i),store,200).find(x=>x.k===2).tx,4);assert.equal(storedDirections(ids.map(i=>'http://'+i),store,3600200).find(x=>x.k===2).tx,0);
+});
+test('turnaround comparison separates both fixed directions and alternating, with guards',async()=>{const {d}=mock();const r=await d.turnaround({paths:[[0,1]],attempts:3});assert.deepEqual(r.blocks.map(b=>b.rows.length),[3,3,6]);assert.deepEqual(r.blocks[2].rows.map(x=>x.tx),[0,1,0,1,0,1]);assert.equal(d.report.events.filter(e=>e.kind==='turnaround').length,5);});
+test('grouped diagnostic reduces role switches without losing a pair',async()=>{const {d}=mock();const r=await d.direct({attempts:1,grouped:true});assert.equal(r.rows.length,12);assert.deepEqual(r.rows.map(x=>x.tx),[0,0,0,1,1,1,2,2,2,4,4,4]);assert.equal(d.report.events.filter(e=>e.kind==='turnaround').length,3);});
+test('measured active bias removes constant offset without changing raw data',()=>{const a=[[0,0],[3,0],[0,3]],point=[1,1],z=[.15,-.1,.3],rows=a.map((p,i)=>Array(15).fill(Math.hypot(p[0]-1,p[1]-1)+z[i]));const b=measuredRangeBias(rows,a,point);b.forEach((v,i)=>assert.ok(Math.abs(v.bias-z[i])<1e-9));assert.equal(rows[0].length,15);assert.throws(()=>measuredRangeBias(rows.map(x=>x.slice(0,10)),a,point),/15/);assert.throws(()=>measuredRangeBias(rows.map(x=>x.map((v,i)=>v+i*.2)),a,point),/Unstable/);});

@@ -156,7 +156,7 @@ function render(s) {
   });
   const validated=(s.radio||[]).filter(r=>r.recent>=LINK_TEST_SAMPLES).length;const available=(s.radio||[]).filter(r=>r.recent>=1).length;
   const seen=(s.radio||[]).filter(r=>r.successes>0).length;
-  if(config?.scheduler){put('acquisition-mode',config.direct?'Thu CIR trực tiếp · '+config.directReason+(config.pacer?' · '+config.pacer.name+' · nghỉ '+config.pacer.lastRest+' ms':''):'Quét tự động Node 0');put('node-radio-summary',(config.radioHealth||[]).map(x=>`Node ${x.id}: TX done ${x.tx_done}, TX timeout ${x.tx_timeout}, RX frames ${x.rx_frames}, CIR failures ${x.cir_fail}`).join('\n')+'\n'+Object.entries(config.batchErrors||{}).map(([id,e])=>`Node ${id}: ${e}`).join('\n'));put('directed-summary',(config.direct?directed.slice(0,6):directed).map(([tx,rx],i)=>{const r=directedStats[i];return `${tx} → ${rx}: ${r.successes}/${r.attempts} · ${r.at&&Date.now()-r.at<=3000?'fresh':'waiting/stale'}`;}).join('\n'));}
+  if(config?.scheduler){put('acquisition-mode',config.direct?'Thu CIR trực tiếp · '+config.directReason+(config.pacer?' · '+config.pacer.name+' · nghỉ '+config.pacer.lastRest+' ms':''):'Quét tự động Node 0');put('node-radio-summary',(config.radioHealth||[]).map(x=>`Node ${x.id}: TX done ${x.tx_done}, TX timeout ${x.tx_timeout}, RX frames ${x.rx_frames}, CIR failures ${x.cir_fail}`).join('\n')+'\n'+Object.entries(config.batchErrors||{}).map(([id,e])=>`Node ${id}: ${e}`).join('\n'));put('directed-summary',(config.direct?(config.plan?Array.from({length:6},(_,k)=>{const p=config.plan.find(p=>p.k===k);return [p.tx,p.rx];}):directed.slice(0,6)):directed).map(([tx,rx],i)=>{const r=directedStats[i];return `${tx} → ${rx}: ${r.successes}/${r.attempts} · ${r.at&&Date.now()-r.at<=3000?'fresh':'waiting/stale'}`;}).join('\n'));}
   put('radio-summary',`Có CIR gần đây: ${available}/6 · Ổn định (3 mẫu/45 giây): ${validated}/6 · Đã từng nhận: ${seen}/6. Hiệu chuẩn cần 3 link có CIR gần đây; CNN/phương sai cần 8 mẫu mới/link, residual cần 1 CIR mới + nền.`);
   put('cal-notice',calPausedAt&&cal?'Tạm dừng hiệu chuẩn: đang khôi phục kết nối.':calRadioPausedAt&&cal?'Tạm dừng bộ đếm: đang tìm lại CIR thật.':cal?`Time remaining: ${Math.max(0,Math.ceil((calUntil-Date.now())/1000))} s. Failed attempts do not erase accepted samples.`:calNotice||'');
   const counts=linkIds.map((id,i)=>bg[i]?CAL_SAMPLES:Math.min(CAL_SAMPLES,s.calibration_progress?.[id]||0));
@@ -174,7 +174,7 @@ function render(s) {
 
 function controls(){
   const active=Boolean(config);ids.forEach(id=>$('ip'+id).disabled=active||connecting);
-  $('tracking-profile').disabled=active||connecting;$('acquisition').disabled=active||connecting;$('radio-pacing').disabled=active||connecting;$('room-geometry').disabled=active||connecting;$('geometry-confirm').disabled=connecting||Boolean(cal);$('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
+  $('passive-estimator').disabled=active||connecting;$('tracking-profile').disabled=active||connecting;$('acquisition').disabled=active||connecting;$('radio-pacing').disabled=active||connecting;$('room-geometry').disabled=active||connecting;$('geometry-confirm').disabled=connecting||Boolean(cal);$('connect-button').disabled=active||connecting;$('disconnect').disabled=!active&&!connecting;$('refresh-model').disabled=active||connecting;
   put('connect-button',connecting?'Đang kết nối…':active?'Đã kết nối':'Kết nối');put('session-label',connecting?'Connecting':active?'Session active':'Disconnected');
   $('session-dot').className='dot'+(connecting?' pending':active?' active':'');pill($('connect-state'),connecting?'Connecting':active?'Active':'Idle',active?'good':connecting?'warn':'');
 }
@@ -187,8 +187,8 @@ async function node(c,i,path,method='GET',timeout=path==='/health'&&!c.checked?1
   if(!r.ok){const e=Error('Node '+ids[i]+' HTTP '+r.status);e.httpStatus=r.status;throw e;}return r.json();
 }
 function errorLabel(stage,e){return `${stage}: ${e.httpStatus?'HTTP '+e.httpStatus:e.name==='TimeoutError'?'timeout':e.message||String(e)}`;}
-async function acquire(c,k,current,deadline=Infinity){
-  const [i,j]=pairs[k];seq=(seq+1)>>>0;const requested=seq;
+async function acquire(c,k,current,deadline=Infinity,direction=null){
+  const [i,j]=direction?[ids.indexOf(direction.tx),ids.indexOf(direction.rx)]:pairs[k];seq=(seq+1)>>>0;const requested=seq;
   const remaining=()=>Math.min(1500,deadline-Date.now());
   if(!current()||remaining()<=0)return {error:'Acquisition cancelled'};
   try{const ack=await node(c,i,'/pulse?cmd='+encodeURIComponent(requested+','+ids[j]),'POST',remaining());if(ack.ok!==true)throw Error('invalid acknowledgement');}
@@ -222,26 +222,29 @@ async function enableDirect(c,current,reason){
   if(c.online.includes(0)){try{const ack=await node(c,0,'/scan?run=0','POST',2000);if(!ack.ok)throw Error('stop rejected');}catch(e){if(e.httpStatus!==404)throw e;}}
   else if(c.leaseAt){await sleep(Math.max(0,5500-(Date.now()-c.leaseAt)));}
   await sleep(5500);if(!current())return;const stopped=await node(c,0,'/batch','GET',2000);if(!current())return;if(stopped.scanning!==false)throw Error('Scheduler chưa dừng; không phát pulse trực tiếp');
-  c.direct=true;c.directReason=reason;c.directCounter={0:stopped};c.directIndex=0;c.directCooldown={};c.directFailures={};c.directSince=Date.now();c.directSuccess=0;bg={};clearLive();resetBatch();resetRadio();
+  c.direct=true;c.directReason=reason;c.plan=(["auto","cnn"].includes($("passive-estimator")?.value)?null:c.pacerModule?.storedDirections(c.ips))??pairs.map(([i,j],k)=>({k,tx:ids[i],rx:ids[j]}));c.phaseTx=null;c.directCounter={0:stopped};c.directIndex=0;c.directCooldown={};c.directFailures={};c.directSince=Date.now();c.directSuccess=0;bg={};clearLive();resetBatch();resetRadio();
   if(cal){cal=pairs.map(()=>[]);calStartedAt=Date.now();calRadioPausedAt=0;calUntil=Date.now()+CAL_WINDOW_MS;}else referenceMode='none';
   calNotice='Chuyển sang thu CIR trực tiếp: '+reason+'. Không sử dụng dữ liệu giả.';
 }
 async function directCycle(c,current){
   // One forward link per cycle; never repeat a stale sample as a new measurement.
-  const k=c.directIndex++%6,[i,j]=pairs[k],r=radio[k];
+  const slot=c.directIndex%6,dir=c.plan?.[slot],k=dir?.k??slot,[i,j]=dir?[ids.indexOf(dir.tx),ids.indexOf(dir.rx)]:pairs[k],r=radio[k];
+  // Advance only after the guard; never alternate while a pulse is outstanding.
+  if(c.phaseTx!==null&&c.phaseTx!==undefined&&c.phaseTx!==ids[i]){c.phaseTx=ids[i];await sleep(3000);if(!current())return;}else c.phaseTx=ids[i];
+  c.directIndex++;
   if(!c.online.includes(ids[i])||!c.online.includes(ids[j])){r.error='Endpoint offline';return;}
   if(cal&&bg[k])return;
   if((c.directCooldown?.[k]??0)>Date.now()){r.error='Tạm nghỉ link lỗi; sẽ tự thử lại';return;}
   if(c.pacer&&!c.pacerModule.permitted(c.pacer,ids[i],ids[j],Date.now())){r.error="Radio đang nghỉ";return;}
   r.attempts++;const d=directedStats[k];d.attempts++;
-  const at=Date.now();const result=await acquire(c,k,current,cal&&!calRadioPausedAt?calUntil:Infinity);if(!current())return;
+  const at=Date.now();const result=await acquire(c,k,current,cal&&!calRadioPausedAt?calUntil:Infinity,dir);if(!current())return;
   d.recent.push({seq,ok:Boolean(result.samples)});if(d.recent.length>20)d.recent.shift();
   if(result.samples){c.directFailures[k]=0;c.directSuccess=(c.directSuccess||0)+1;d.successes++;d.at=Math.min(at,Date.now()-(result.age_ms??0));acceptFrame(k,result.samples,d.at);}else{r.error=result.error;c.directFailures[k]=(c.directFailures[k]||0)+1;if(c.directFailures[k]>=3){c.directCooldown[k]=Date.now()+5000;c.directFailures[k]=0;
     if(current()&&!c.pacer){try{const b=await node(c,i,'/batch','GET',700);if(b.id===ids[i]){c.radioHealth=(c.radioHealth||[]).filter(x=>x.id!==b.id);c.radioHealth.push(b);}}catch{}}}}
   // Avoid rapid manual retransmissions on a struggling radio; no concurrent scheduler.
   if(c.pacer){let txFailed=false,rxMiss=false;
     if(!result.samples&&current()){try{const b=await node(c,i,'/batch','GET',700);if(b.id===ids[i]){c.directCounter??={};const prev=c.directCounter[b.id];txFailed=!!prev&&prev.boot===b.boot&&Number.isFinite(prev.tx_timeout)&&b.tx_timeout>prev.tx_timeout&&b.tx_done===prev.tx_done;rxMiss=!!prev&&prev.boot===b.boot&&b.tx_done>prev.tx_done&&b.tx_timeout===prev.tx_timeout;c.directCounter[b.id]=b;c.radioHealth=(c.radioHealth||[]).filter(x=>x.id!==b.id);c.radioHealth.push(b);}}catch{}}
-    if(!current())return;c.pacerModule.paceResult(c.pacer,ids[i],ids[j],{ok:!!result.samples,txFailed,rxMiss,round:k===5},Date.now());}
+    if(!current())return;c.pacerModule.paceResult(c.pacer,ids[i],ids[j],{ok:!!result.samples,txFailed,rxMiss,round:slot===5},Date.now());}
   else {if(!result.samples)await sleep(250);await sleep(45);}
   const maxAge=observationAge(c,$('passive-estimator').value);
   for(let j=0;j<6;j++){trimRing(j,Date.now());if(pendingFrames[j]&&Date.now()-pendingFrames[j].at>maxAge)delete pendingFrames[j];}
