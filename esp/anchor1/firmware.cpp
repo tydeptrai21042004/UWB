@@ -186,7 +186,7 @@ void regIO(uint8_t reg,uint16_t sub,uint8_t *buf,size_t n,bool write){
  SPI.transfer(reg | (write?0x80:0) | (sub?0x40:0));
  if(sub){SPI.transfer((sub&127)|(sub>127?0x80:0)); if(sub>127)SPI.transfer(sub>>7);}
  for(size_t i=0;i<n;i++){uint8_t v=SPI.transfer(write?buf[i]:0); if(!write)buf[i]=v;}
- digitalWrite(PIN_SS,HIGH); SPI.endTransaction();
+ delayMicroseconds(5); digitalWrite(PIN_SS,HIGH); SPI.endTransaction();
 }
 
 WebServer http(80); bool transmitting=false,httpStarted=false;
@@ -269,21 +269,31 @@ static bool manualQueued=false;static uint32_t manualSeq=0;static uint8_t manual
 static uint32_t lastReinit=0, stateCheckAt=0, stateIdleSince=0, hardwareState=0, rxWatchdog=0;
 static constexpr uint32_t TX_COMPLETE=1UL<<7;
 static constexpr uint32_t RX_GOOD=1UL<<14;
+static constexpr uint32_t RX_LDE_DONE=1UL<<10;
+static constexpr uint32_t RX_LDE_ERROR=1UL<<18;
+static constexpr uint32_t RX_INVALID_FRAME=(1UL<<12)|(1UL<<15)|(1UL<<16)|(1UL<<20);
+static uint32_t lastRxError=0,lastRxErrorState=0,lastRxGood=0,rxErrorCount=0,rxFcsGood=0,rxLdeMiss=0,rxGoodSince=0;
+static uint32_t rxErrorBits[8]={};
+static constexpr uint8_t RX_ERROR_BITS[8]={12,15,16,17,18,20,21,26};
+static void rememberRxError(uint32_t status,uint32_t state){
+ lastRxError=status;lastRxErrorState=state;++rxErrorCount;
+ for(unsigned i=0;i<8;i++)if(status&(1UL<<RX_ERROR_BITS[i]))++rxErrorBits[i];
+}
 static constexpr uint32_t RX_ERRORS=(1UL<<12)|(1UL<<15)|(1UL<<16)|(1UL<<17)|(1UL<<18)|(1UL<<20)|(1UL<<21)|(1UL<<26)|(1UL<<29);
 static constexpr uint32_t CLOCK_ERRORS=(1UL<<24)|(1UL<<25);
 static uint32_t readReg32(uint8_t reg){uint8_t b[4];regIO(reg,0,b,4,false);return uint32_t(b[0])|(uint32_t(b[1])<<8)|(uint32_t(b[2])<<16)|(uint32_t(b[3])<<24);}
 static const char* radioPhaseName(){switch(radioPhase){case RADIO_RX:return "RX";case RADIO_TX:return "TX";case RADIO_RECOVERY:return "RECOVERY";default:return "IDLE";}}
 static void resetReceiver(){ // DW1000 manual: PMSC_CTRL0 SOFTRESET bit 28 only.
- DW1000.idle();uint8_t v;regIO(0x36,3,&v,1,false);uint8_t reset=v&0xEF;regIO(0x36,3,&reset,1,true);v|=0x10;regIO(0x36,3,&v,1,true);++rxResets;
+ DW1000.idle();uint8_t v;regIO(0x36,3,&v,1,false);uint8_t reset=v&0xEF;regIO(0x36,3,&reset,1,true);delayMicroseconds(5);v|=0x10;regIO(0x36,3,&v,1,true);++rxResets;
 }
 static void configureRadio(){
  DW1000.select(PIN_SS);DW1000.newConfiguration();DW1000.setDefaults();DW1000.setDeviceAddress(NODE_ID+1);DW1000.setNetworkId(10);DW1000.enableMode(DW1000.MODE_LONGDATA_FAST_ACCURACY);DW1000.setChannel(DW1000.CHANNEL_5);DW1000.setReceiverAutoReenable(false);DW1000.interruptOnReceiveTimeout(true);DW1000.setFrameFilter(false);DW1000.commitConfiguration();DW1000.setAntennaDelay(ANTENNA_DELAY);
 }
 static bool known(unsigned id){return id==0||id==1||id==2||id==4;}
-void listen(){DW1000.idle();DW1000.clearAllStatus();DW1000.newReceive();DW1000.setDefaults();DW1000.receivePermanently(false);DW1000.startReceive();radioPhase=RADIO_RX;stateIdleSince=0;}
+void listen(){DW1000.newReceive();DW1000.setDefaults();DW1000.receivePermanently(false);DW1000.startReceive();radioPhase=RADIO_RX;stateIdleSince=0;rxGoodSince=0;}
 void sendFrame(uint32_t seq,uint8_t dst,uint16_t magic=0x5543){
- // Explicitly stop RX, reset its digital state, clear stale status before TX.
- resetReceiver();DW1000.clearAllStatus();Frame f={magic,NODE_ID,dst,seq};++dbg.txRequested;dbg.txSeq=seq;dbg.txDst=dst;
+ // Normal turnaround is TRXOFF via newTransmit, not a receiver reset.
+ DW1000.idle();DW1000.clearAllStatus();Frame f={magic,NODE_ID,dst,seq};++dbg.txRequested;dbg.txSeq=seq;dbg.txDst=dst;
  DW1000.newTransmit();DW1000.setDefaults();uint8_t wire[sizeof(Frame)+2]={};memcpy(wire,&f,sizeof(f));DW1000.setData(wire,sizeof(f));
  radioPhase=RADIO_TX;transmitting=true;txAt=millis();DW1000.startTransmit();
 }
@@ -307,13 +317,18 @@ bool readCIR(Report& r){
 static void serviceRadio(){
  radioStatus=readReg32(0x0F);
  if(radioPhase==RADIO_TX){
-  if(radioStatus&TX_COMPLETE){if(!digitalRead(PIN_IRQ))++irqMisses;++dbg.txDone;transmitting=false;txStreak=0;listen();}
+  if(radioStatus&TX_COMPLETE){if(!digitalRead(PIN_IRQ))++irqMisses;++dbg.txDone;transmitting=false;txStreak=0;DW1000.clearAllStatus();listen();}
   else if((radioStatus&CLOCK_ERRORS)||millis()-txAt>=50){timeoutStatus=radioStatus;timeoutState=readReg32(0x19);++dbg.txTimeout;++txStreak;debugLine("[RADIO] TX timeout status=0x%08lX state=0x%08lX",(unsigned long)timeoutStatus,(unsigned long)timeoutState);recoverRadio(txStreak>=2);}
   return;
  }
  if(radioPhase!=RADIO_RX)return;
- if(radioStatus&(RX_ERRORS|CLOCK_ERRORS)){++dbg.radioErrors;recoverRadio((radioStatus&CLOCK_ERRORS)!=0);return;}
+ // Preserve a CRC-good frame before clearing status. Overrun/header/CRC/decode
+ // faults are not valid frames, even if a stale good bit is also set.
+ if((radioStatus&(CLOCK_ERRORS|RX_INVALID_FRAME))||(!(radioStatus&RX_GOOD)&&(radioStatus&RX_ERRORS))){
+  rememberRxError(radioStatus,readReg32(0x19));++dbg.radioErrors;recoverRadio((radioStatus&CLOCK_ERRORS)!=0);return;
+ }
  if(!(radioStatus&RX_GOOD)){
+  if(rxGoodSince){if(millis()-rxGoodSince<5)return;rememberRxError(radioStatus,readReg32(0x19));++dbg.radioErrors;recoverRadio(false);return;}
   // A quiet channel is normal: recover only when SYS_STATE actually reports IDLE
   // for >=150 ms despite software RX. Recheck terminal events before resetting.
   uint32_t now=millis();if(now-stateCheckAt>=50){stateCheckAt=now;hardwareState=readReg32(0x19);
@@ -322,6 +337,14 @@ static void serviceRadio(){
    else if(now-stateIdleSince>=150){uint32_t latestStatus=readReg32(0x0F);if(!(latestStatus&(RX_GOOD|RX_ERRORS|CLOCK_ERRORS))){++rxWatchdog;recoverRadio(false);}}
   }return;
  }
+ // RXFCG can precede LDE completion: allow a bounded wait before reading CIR.
+ if(!(radioStatus&(RX_LDE_DONE|RX_LDE_ERROR))){
+  if(!rxGoodSince)rxGoodSince=millis();
+  if(millis()-rxGoodSince<5)return;
+ }
+ lastRxGood=radioStatus;++rxFcsGood;
+ const bool ldeReady=(radioStatus&RX_LDE_DONE)&&!(radioStatus&RX_LDE_ERROR);
+ if(!ldeReady){++rxLdeMiss;rememberRxError(radioStatus,readReg32(0x19));}
  if(!digitalRead(PIN_IRQ))++irqMisses;
  ++dbg.rxFrames;Frame f;Report r;bool valid=false;
  if(DW1000.getDataLength()==sizeof(f)){
@@ -329,11 +352,11 @@ static void serviceRadio(){
   if(f.magic==0x5544&&f.src==0&&f.dst==NODE_ID&&NODE_ID!=0&&SLOT_TX[f.seq%12]==NODE_ID){
    if(!commandSeen||f.seq!=lastCommand){commandSeen=true;lastCommand=f.seq;replySeq=f.seq;replyDst=SLOT_RX[f.seq%12];replyAt=millis()+12;pendingReply=true;}
   }else if(f.magic==0x5543&&f.dst==NODE_ID&&known(f.src)&&f.src!=NODE_ID){
-   memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=readCIR(r);if(valid)++dbg.cirGood;else ++dbg.cirBad;
+   memcpy(r.magic,"CIR1",4);r.seq=f.seq;r.tx=f.src;r.rx=NODE_ID;r.count=128;valid=ldeReady&&readCIR(r);if(valid)++dbg.cirGood;else ++dbg.cirBad;
   }else ++dbg.rxOther;
  }else ++dbg.rxBadLength;
  if(valid){latest=r;haveCIR=true;cirAt=millis();batchReports[r.tx]=r;batchAt[r.tx]=cirAt;batchValid[r.tx]=true;++batchCount[r.tx];}
- listen();
+ if(!ldeReady){++dbg.radioErrors;recoverRadio(false);}else{DW1000.clearAllStatus();listen();}
 }
 // Browser-origin restrictions are not authentication. Trusted LAN only.
 void cors(){http.sendHeader("Access-Control-Allow-Origin",http.header("Origin"));http.sendHeader("Vary","Origin");http.sendHeader("Access-Control-Allow-Methods","GET, POST, OPTIONS");http.sendHeader("Access-Control-Allow-Headers","Content-Type, X-UWB-Request");http.sendHeader("Access-Control-Allow-Private-Network","true");http.sendHeader("Access-Control-Max-Age","600");http.sendHeader("Cache-Control","no-store");}
@@ -351,9 +374,9 @@ bool authorized(){
 void configureHTTP(){const char* headers[]={"Origin","X-UWB-Request","Access-Control-Request-Private-Network"};http.collectHeaders(headers,3);
  registerModeEndpoint(http,"passive",NODE_ID);
  http.on("/scan",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_POST){http.send(405);return;}if(NODE_ID!=0){http.send(400,"text/plain","Coordinator is Node 0");return;}if(http.arg("run")!="1"&&http.arg("run")!="0"){http.send(400);return;}uint32_t now=millis();if(http.arg("run")=="1"){if(manualQueued||transmitting){http.send(409,"text/plain","Radio busy");return;}if(!scanning(now))nextSlotAt=now;scanEnabled=true;scanLease=now+LEASE_MS;}else scanEnabled=false;http.send(200,"application/json","{\"ok\":true}");});
- http.on("/batch",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}String out="{\"id\":"+String(NODE_ID)+",\"boot\":"+String(bootId)+",\"scan_seq\":"+String(scanSeq)+",\"scanning\":"+(scanning(millis())?"true":"false")+",\"tx_done\":"+String(dbg.txDone)+",\"tx_timeout\":"+String(dbg.txTimeout)+",\"rx_frames\":"+String(dbg.rxFrames)+",\"cir_fail\":"+String(dbg.cirBad)+",\"radio_phase\":\""+radioPhaseName()+"\",\"sys_status\":"+String(radioStatus)+",\"timeout_status\":"+String(timeoutStatus)+",\"timeout_state\":"+String(timeoutState)+",\"sys_state\":"+String(hardwareState)+",\"rx_watchdog\":"+String(rxWatchdog)+",\"rx_resets\":"+String(rxResets)+",\"radio_reinits\":"+String(radioReinits)+",\"irq_misses\":"+String(irqMisses)+",\"reports\":[";out.reserve(6500);bool comma=false;for(int src=0;src<5;src++){if(!batchValid[src]||millis()-batchAt[src]>3000)continue;if(comma)out+=',';comma=true;out+="{\"tx\":"+String(src)+",\"seq\":"+String(batchReports[src].seq)+",\"count\":"+String(batchCount[src])+",\"age_ms\":"+String(millis()-batchAt[src])+",\"samples\":[";for(int k=0;k<128;k++){if(k)out+=',';out+=String(batchReports[src].magnitude[k],5);}out+="]}";}out+="]}";http.send(200,"application/json",out);});
+ http.on("/batch",HTTP_ANY,[]{if(!authorized())return;if(http.method()!=HTTP_GET){http.send(405);return;}String out="{\"id\":"+String(NODE_ID)+",\"boot\":"+String(bootId)+",\"scan_seq\":"+String(scanSeq)+",\"scanning\":"+(scanning(millis())?"true":"false")+",\"tx_done\":"+String(dbg.txDone)+",\"tx_timeout\":"+String(dbg.txTimeout)+",\"rx_frames\":"+String(dbg.rxFrames)+",\"cir_fail\":"+String(dbg.cirBad)+",\"radio_phase\":\""+radioPhaseName()+"\",\"sys_status\":"+String(radioStatus)+",\"timeout_status\":"+String(timeoutStatus)+",\"timeout_state\":"+String(timeoutState)+",\"sys_state\":"+String(hardwareState)+",\"rx_watchdog\":"+String(rxWatchdog)+",\"rx_resets\":"+String(rxResets)+",\"radio_reinits\":"+String(radioReinits)+",\"irq_misses\":"+String(irqMisses)+",\"rx_errors\":"+String(rxErrorCount)+",\"rx_fcs_good\":"+String(rxFcsGood)+",\"rx_lde_miss\":"+String(rxLdeMiss)+",\"last_rx_error_status\":"+String(lastRxError)+",\"last_rx_error_state\":"+String(lastRxErrorState)+",\"last_rx_good_status\":"+String(lastRxGood)+",\"rx_error_bits\":[";for(unsigned k=0;k<8;k++){if(k)out+=',';out+=String(rxErrorBits[k]);}out+="],\"reports\":[";out.reserve(6800);bool comma=false;for(int src=0;src<5;src++){if(!batchValid[src]||millis()-batchAt[src]>3000)continue;if(comma)out+=',';comma=true;out+="{\"tx\":"+String(src)+",\"seq\":"+String(batchReports[src].seq)+",\"count\":"+String(batchCount[src])+",\"age_ms\":"+String(millis()-batchAt[src])+",\"samples\":[";for(int k=0;k<128;k++){if(k)out+=',';out+=String(batchReports[src].magnitude[k],5);}out+="]}";}out+="]}";http.send(200,"application/json",out);});
 
- http.on("/health",HTTP_ANY,[]{if(!authorized())return;++dbg.httpHealth;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"mode\":\"passive\",\"id\":")+NODE_ID+",\"tag_id\":"+selectedTag+",\"role\":\"fixed\",\"radio_rev\":\"half-duplex-v1\"}");});
+ http.on("/health",HTTP_ANY,[]{if(!authorized())return;++dbg.httpHealth;if(http.method()!=HTTP_GET){http.send(405);return;}http.send(200,"application/json",String("{\"mode\":\"passive\",\"id\":")+NODE_ID+",\"tag_id\":"+selectedTag+",\"role\":\"fixed\",\"radio_rev\":\"half-duplex-v2\"}");});
  http.on("/pulse",HTTP_ANY,[]{if(!authorized())return;++dbg.httpPulse;if(http.method()!=HTTP_POST){http.send(405);return;}unsigned long seq;unsigned dst;int end=0;String cmd=http.arg("cmd");if(scanning(millis())||pendingReply||manualQueued||transmitting||sscanf(cmd.c_str(),"%lu,%u%n",&seq,&dst,&end)!=2||cmd.length()!=end||!known(dst)||dst==NODE_ID){++dbg.pulseRejected;http.send(400,"text/plain","Invalid pulse");return;}manualSeq=(uint32_t)seq;manualDst=(uint8_t)dst;manualQueued=true;http.send(200,"application/json","{\"ok\":true}");});
  http.on("/cir",HTTP_ANY,[]{if(!authorized())return;++dbg.httpCIR;if(http.method()!=HTTP_GET){http.send(405);return;}if(!haveCIR||millis()-cirAt>1500||http.arg("seq")!=String(latest.seq)||http.arg("tx")!=String(latest.tx)){++dbg.cirMiss;http.send(404,"text/plain","No fresh matching CIR");return;}String out="{\"samples\":[";out.reserve(2200);for(int k=0;k<128;k++){if(k)out+=',';out+=String(latest.magnitude[k],5);}out+="]}";http.send(200,"application/json",out);});
  http.on("/feedback",HTTP_ANY,[]{if(!authorized())return;++dbg.httpFeedback;if(http.method()!=HTTP_POST){http.send(405);return;}Feedback f;String cmd=http.arg("cmd");if(!parseFeedback(cmd.c_str(),f)||!newerFeedback(f,lastFeedback,haveFeedback)){++dbg.feedbackRejected;http.send(400);return;}f.receivedMs=millis();lastFeedback=f;haveFeedback=true;if(displayQueue)xQueueOverwrite(displayQueue,&f);http.send(200,"application/json","{\"ok\":true}");});}
@@ -368,7 +391,7 @@ void setup(){
  uint8_t devId[4];regIO(0x00,0,devId,sizeof(devId),false);
  uint32_t id=(uint32_t)devId[0]|((uint32_t)devId[1]<<8)|((uint32_t)devId[2]<<16)|((uint32_t)devId[3]<<24);
  Serial.printf("[DW1000] DEV_ID=0x%08lX %s\n",(unsigned long)id,id==0xDECA0130UL?"OK":"UNEXPECTED: check power/SPI/pins");
- listen();Serial.println("[DW1000] RX armed; waiting for coordinator scan lease");
+ DW1000.clearAllStatus();listen();Serial.println("[DW1000] RX armed; half-duplex-v2; waiting for coordinator scan lease");
  WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.setSleep(false);Serial.printf("[WIFI] Connecting to SSID=%s\n",WIFI_SSID);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configureHTTP();
  displayQueue=xQueueCreate(1,sizeof(Feedback));if(displayQueue&&xTaskCreatePinnedToCore(oledTask,"oled",4096,nullptr,1,nullptr,0)!=pdPASS){vQueueDelete(displayQueue);displayQueue=nullptr;}
  if(!displayQueue)Serial.println("[OLED] Task or queue allocation failed");
@@ -379,9 +402,10 @@ void loop(){
  if (serviceModeRestart()) return;
  serviceRadio();
  // Do not start HTTP/Serial work while waiting for TXFRS.
- if(transmitting){delay(1);return;}
+ if(transmitting||rxGoodSince){delay(1);return;}
  if(WiFi.status()==WL_CONNECTED){if(!httpStarted){http.begin();httpStarted=true;String ip=WiFi.localIP().toString();debugLine("[WIFI] Connected node=%d IP=%s; HTTP port 80",NODE_ID,ip.c_str());}http.handleClient();}else if(httpStarted){http.stop();httpStarted=false;debugLine("[WIFI] Disconnected; HTTP stopped; auto reconnect enabled");}
  serviceRadio();
+ if(transmitting||rxGoodSince){delay(1);return;}
  if(manualQueued&&!transmitting){manualQueued=false;sendFrame(manualSeq,manualDst);return;}
  // A missed command or failed transmission is retried at the next scheduled slot.
  uint32_t now=millis();
