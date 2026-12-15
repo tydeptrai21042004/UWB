@@ -50,11 +50,38 @@ def decode(values,fp):
     x=(np.arange(50)[None,:]-3-(fp%1)[:,None])*1.0016
     return np.stack([np.abs(np.interp(GRID,t,y.real)+1j*np.interp(GRID,t,y.imag)) for t,y in zip(x,a)]).astype(np.float32)
 
+def read_bristol_chunks(path, required, chunksize=10000):
+    """Resolve documented fields without altering values or inferring a time axis."""
+    import re
+    import unicodedata
+    def key(name):
+        return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFKC', str(name)).casefold())
+    # The published dataset specifies timestamps in milliseconds.
+    time_aliases = {'timestamp', 'timestampms', 'timestampmillisecond',
+                    'timestampmilliseconds', 'time', 'timems', 'timemilliseconds',
+                    'rxtimestamp', 'rxtimestampms', 'receivetimestamp', 'receivetimestampms'}
+    header = pd.read_csv(path, nrows=0, encoding='utf-8-sig').columns.tolist()
+    mapping = {}
+    for field in required:
+        accepted = time_aliases if field == 'timestamp' else {key(field)}
+        matches = [col for col in header if key(col) in accepted]
+        if len(matches) != 1:
+            raise ValueError(f'{path}: expected exactly one column for {field!r}, '
+                             f'found {matches!r}; actual CSV header={header!r}')
+        mapping[matches[0]] = field
+    if len(mapping) != len(required):
+        raise ValueError(f'{path}: ambiguous column mapping: {mapping!r}')
+    print(f'[BRISTOL CSV] {path.name}: timestamp column = '
+          f'{next(k for k,v in mapping.items() if v == "timestamp")!r}', flush=True)
+    for chunk in pd.read_csv(path, usecols=list(mapping), chunksize=chunksize,
+                             encoding='utf-8-sig'):
+        yield chunk.rename(columns=mapping)
+
 def accumulate(path,dynamic):
     groups={}; labels={}; origin=None; last=None; n=0
     pair_index={tuple(p):i for i,p in enumerate(PAIRS)}
     cols=['timestamp',*[f'CIR{i}' for i in range(1,51)],'FP_index','rxPreamCount','Tx_ID','Rx_ID']+(['GT_X_coord','GT_Y_coord'] if dynamic else [])
-    for frame in pd.read_csv(path,usecols=cols,chunksize=10000):
+    for frame in read_bristol_chunks(path, cols):
         n+=len(frame); t=pd.to_numeric(frame.timestamp,errors='raise').to_numpy(float)
         if not np.isfinite(t).all():raise ValueError('Bad timestamps')
         if origin is None:origin=t.min()
