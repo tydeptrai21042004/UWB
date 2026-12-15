@@ -19,6 +19,7 @@
  */
 
 #include "DW1000.h"
+#include "ActiveRxMetrics.h"
 
 DW1000Class DW1000;
 
@@ -1529,6 +1530,15 @@ void DW1000Class::clearTransmitStatus() {
 	setBit(_sysstatus, LEN_SYS_STATUS, TXPHS_BIT, true);
 	setBit(_sysstatus, LEN_SYS_STATUS, TXFRS_BIT, true);
 	writeBytes(SYS_STATUS, NO_SUB, _sysstatus, LEN_SYS_STATUS);
+}
+
+// Three SPI reads instead of eight individual register reads in Mode 5.
+void DW1000Class::getActiveRxMetrics(float& rx, float& fp, float& quality) {
+    byte q[LEN_RX_FQUAL], frame[LEN_RX_FINFO], fp1[LEN_FP_AMPL1];
+    readBytes(RX_FQUAL, NO_SUB, q, sizeof(q));
+    readBytes(RX_FINFO, NO_SUB, frame, sizeof(frame));
+    readBytes(RX_TIME, FP_AMPL1_SUB, fp1, sizeof(fp1));
+    active_rx::decode(q,frame,fp1,_pulseFrequency == TX_PULSE_FREQ_16MHZ,rx,fp,quality);
 }
 
 float DW1000Class::getReceiveQuality() {

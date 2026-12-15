@@ -263,6 +263,7 @@ public:
 	static float getReceivePower();
 	static float getFirstPathPower();
 	static float getReceiveQuality();
+	static void getActiveRxMetrics(float& rx, float& fp, float& quality);
 	
 	/* interrupt management. */
 	static void interruptOnSent(boolean val);
