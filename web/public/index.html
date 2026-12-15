@@ -1,14 +1,14 @@
 <!DOCTYPE html>
 
 <html data-ui-mode="normal" lang="vi">
-<head><script src="/ui-mode.js?v=8"></script>
+<head><script src="/ui-mode.js?v=8"></script><script defer src="/noise-control.js?v=1"></script><link rel="stylesheet" href="/noise-control.css?v=1"/>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport"/>
 <meta content="#102b39" name="theme-color"/>
 <meta content="Đồ án tốt nghiệp của Trần Trung Kiên – Hệ thống phát hiện và theo dõi người bằng radar UWB đa tĩnh" name="description"/>
 <title>U-FusePF | Đồ án tốt nghiệp – Trần Trung Kiên</title>
 <link href="/style.css?v=visual4" rel="stylesheet"/>
-<script defer="" src="/geometry-editor.js?v=visual4"></script><script defer="" src="/app.js?v=visual4"></script>
+<script defer="" src="/geometry-editor.js?v=visual4"></script><script defer="" src="/app.js?v=noise1"></script>
 <link href="/fallback.mjs" rel="modulepreload"/><link href="/active-pf.mjs" rel="modulepreload"/><link href="/passive-pf.mjs" rel="modulepreload"/><link href="/ui-mode.css?v=8" rel="stylesheet"/><script src="/session-ui.js?v=1"></script></head>
 <body class="live-demo">
 <a class="skip-link" href="#overview">Skip to tracking overview</a>
@@ -34,7 +34,7 @@
 <div class="tracking-layout">
 <section aria-labelledby="map-heading" class="panel map-panel">
 <div class="panel-head"><div><div class="eyebrow" data-dev-only="">SPATIAL VIEW</div><h2 id="map-heading">Không gian theo dõi</h2><p data-dev-only="" id="room-size">Waiting for room geometry</p></div><button class="button secondary compact" disabled="" id="clear-history" type="button">Xóa quỹ đạo</button></div>
-<div class="map-stage"><canvas aria-label="Room map. No current estimate." id="map" role="img"></canvas><div class="map-empty" id="map-empty"><strong>Chưa có vị trí</strong><span>Kết nối và hiệu chuẩn để theo dõi.</span></div></div>
+<div class="noise-control"><div class="noise-control-head"><label for="noise-level">Mức độ khử nhiễu</label><output id="noise-value" for="noise-level">0%</output></div><input id="noise-level" data-mode="2" type="range" min="0" max="100" step="1" value="0" aria-describedby="noise-hint"/><div class="noise-control-scale"><span>Thấp</span><span>Cao</span></div><p id="noise-hint">Mức cao: làm mượt vị trí sau định vị; không đổi dữ liệu CIR.</p></div><div class="map-stage"><canvas aria-label="Room map. No current estimate." id="map" role="img"></canvas><div class="map-empty" id="map-empty"><strong>Chưa có vị trí</strong><span>Kết nối và hiệu chuẩn để theo dõi.</span></div></div>
 <div class="map-legend" data-dev-only=""><span><i class="legend anchor"></i>Reachable node</span><span><i class="legend offline"></i>Unreachable node</span><span><i class="legend unknown"></i>Not checked</span><span><i class="legend track"></i>Trajectory</span><span data-dev-only=""><i class="legend uncertainty"></i>Particle spread</span></div>
 <div class="map-footer" data-dev-only=""><span id="last">No previous estimate</span><span id="updated">No acquisition yet</span></div>
 <p class="demo-note">Vị trí ước lượng từ tín hiệu UWB; không phải kết quả xác nhận có người.</p></section>

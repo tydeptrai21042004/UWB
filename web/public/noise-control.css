@@ -1,0 +1,9 @@
+/* Compact control, visible in both normal and developer views. */
+.noise-control{margin:8px 0 14px;padding:10px 14px;border:1px solid #d8e3e5;border-radius:10px;background:#f8fafb;max-width:100%;box-sizing:border-box}
+.noise-control-head,.noise-control-scale{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.noise-control .noise-control-head label{margin:0;font-size:.88rem;font-weight:650;color:#244b52}
+.noise-control output{font-size:.88rem;font-weight:700;font-variant-numeric:tabular-nums;color:#08645f}
+.noise-control input[type=range]{display:block;width:100%;margin:5px 0 0;padding:0;min-height:30px;accent-color:#087c76;cursor:pointer;border:0;background:transparent;box-shadow:none}
+.noise-control input[type=range]:focus-visible{outline:2px solid #087c76;outline-offset:3px}
+.noise-control-scale{font-size:.75rem;color:#536970}
+.noise-control p{font-size:.77rem;color:#536970;margin:4px 0 0}

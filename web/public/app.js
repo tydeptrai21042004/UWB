@@ -389,7 +389,7 @@ async function cycle(c){
       const span=c.scheduler?Math.max(...links.map(l=>pendingFrames[l.pair].at))-Math.min(...links.map(l=>pendingFrames[l.pair].at)):0;
       if(c.scheduler)for(const l of links)delete pendingFrames[l.pair];
       s={...s,...result,observation_max_age_ms:maxAge,observation_span_ms:span,status:['normal','degraded'].includes(result.status)?result.status:'insufficient'};
-      if(validPoint(s.position)){pf=s.pf;last=s.position;lastAt=Date.now();history.push(last);if(history.length>1000)history.shift();s.last_known=last;s.last_age_s=0;}else{s.position=null;s.uncertainty_m=null;}
+      if(validPoint(s.position)){pf=s.pf;s.raw_position=s.position;s.position=globalThis.uwbNoise?.smoothPoint(history.at(-1),s.position,globalThis.uwbNoise.level,lastAt===null?Infinity:Date.now()-lastAt,5000)??s.position;last=s.position;lastAt=Date.now();history.push(last);if(history.length>1000)history.shift();s.last_known=last;s.last_age_s=0;}else{s.position=null;s.uncertainty_m=null;}
       delete s.pf;
     }else s.status='insufficient';
   }
@@ -397,7 +397,7 @@ async function cycle(c){
   put('connection',online.length?`${online.length}/4 đúng Passive · ${c.direct?'Thu CIR trực tiếp':'Quét CIR tự động'}`:'No nodes reachable. Check IPs, Wi-Fi P412, browser local-network permission, and firmware origin. Retrying…');
   if(c.scheduler&&(cal||!Object.keys(bg).length||!validPoint(s.position)||Date.now()-(c.feedbackAt||0)<(c.direct?10000:5000)))return;
   c.feedbackAt=Date.now();
-  const pos=s.position||[0,0],status=s.status==='normal'?1:s.status==='degraded'?2:cal?3:4;
+  const pos=s.raw_position||s.position||[0,0],status=s.status==='normal'?1:s.status==='degraded'?2:cal?3:4;
   const msg=['S',1,session,++feedback,1,0,status,modelInfo?.provenance==='synthetic'?1:0,...pos.map(v=>v.toFixed(4)),-1,s.links.length,s.uncertainty_m??-1].join(',');
   if(c.direct)return; // no OLED HTTP during paced acquisition
   await Promise.all(ids.map((id,i)=>online.includes(id)&&current()?node(c,i,'/feedback?cmd='+encodeURIComponent(msg),'POST',c.direct?500:1000).catch(()=>{}):null));

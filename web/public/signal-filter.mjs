@@ -1,6 +1,6 @@
 export const median=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2;};
 export const mad=a=>1.4826*median(a.map(x=>Math.abs(x-median(a))));
-export function filterRange(state,value,at,profile='stable',noise=null){
+export function filterRange(state,value,at,profile='stable',noise=null,level=50){
  if(!Number.isFinite(value)||value<=0||!Number.isFinite(at))return null;
  const w=profile==='fast'?5:7,base=state&&at>state.at&&at-state.at<=4000?state:null;
  const history=base?.history||[],m=history.length?median(history):value,s=history.length?mad(history):0;
@@ -11,7 +11,10 @@ export function filterRange(state,value,at,profile='stable',noise=null){
  const accepted=!outlier||persistent;const next=accepted?(persistent?[value]:[...history,value].slice(-w)):history;
  const innovation=Math.abs(value-(base?.filtered??value));
  const alpha=noise?.valid?(persistent||innovation>Math.max(.18,3*sigma)?(profile==='fast'?.8:.65):Math.max(.10,Math.min(profile==='fast'?.55:.35,.035/(.035+sigma)))):profile==='fast'?.65:innovation>.25?.45:.15;
- const filtered=base?accepted?base.filtered+alpha*(value-base.filtered):base.filtered:value;
+ const strength=Number.isFinite(level)?Math.max(0,Math.min(100,level)):50;
+ // 50 preserves the original adaptive filter. Keep confirmed motion responsive.
+ const adjustedAlpha=strength<=50?alpha+(1-alpha)*(1-strength/50)*.85:alpha*(1-(persistent?.25:.75)*(strength-50)/50);
+ const filtered=base?accepted?base.filtered+adjustedAlpha*(value-base.filtered):base.filtered:value;
  return {at,history:next,filtered,candidate:outlier&&!persistent?value:null,accepted,scale:Math.max(.15,Math.min(2,noise?.valid?Math.max(sigma,next.length>=3?mad(next):0):next.length>=3?mad(next):.45)),quality:accepted?1:.2};
 }
 
