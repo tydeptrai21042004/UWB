@@ -1,0 +1,8 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {geometryEdges,regionMean,forecastTrail} from '../public/fixed-region-ui.mjs';
+test('all six edges for every possible tag, exactly three measured',()=>{for(const tag of [0,1,2,4]){const edges=geometryEdges([0,1,2,4],tag);assert.equal(edges.length,6);assert.equal(edges.filter(e=>e.live).length,3);assert.equal(new Set(edges.map(e=>`${e.a}-${e.b}`)).size,6);}});
+test('weighted centroid uses high region, not PF point',()=>{const r=regionMean({point:[9,9],cells:[{p:[0,0],w:1},{p:[1,0],w:.9},{p:[9,9],w:.2}]});assert(Math.abs(r.p[0]-.9/1.9)<1e-9);assert.equal(r.p[1],0);});
+test('ambiguous, empty, or disjoint valley cannot produce a point',()=>{assert.equal(regionMean({ambiguous:true,cells:[]}),null);assert.equal(regionMean({cells:[]}),null);assert.equal(regionMean({cells:[{p:[0,0],w:1},{p:[1,0],w:.1},{p:[2,0],w:1}]}),null);});
+const bounds=[[0,3],[0,3]],trail=Array.from({length:5},(_,i)=>({p:[i*.25,1],at:1000+i*250}));
+test('causal one-second forecast, bounded and directionally consistent',()=>{const f=forecastTrail(trail,bounds,2000);assert(Math.abs(f.path.at(-1)[0]-2)<1e-9);assert.equal(f.path.at(-1)[1],1);assert.equal(forecastTrail(trail,[[0,1.2],[0,3]],2000).path.at(-1)[0],1.2);});
+test('no stale, insufficient, stationary or discontinuous forecast',()=>{assert.equal(forecastTrail(trail,bounds,4000),null);assert.equal(forecastTrail(trail.slice(0,3),bounds,1500),null);assert.equal(forecastTrail(trail.map(s=>({...s,p:[1,1]})),bounds,2000),null);assert.equal(forecastTrail(trail.map((s,i)=>({...s,at:s.at+(i>=3?1000:0)})),bounds,3000),null);});

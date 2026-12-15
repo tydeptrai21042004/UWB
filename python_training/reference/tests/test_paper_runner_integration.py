@@ -46,3 +46,31 @@ def test_incomplete_result_rows_fail(monkeypatch,tmp_path):
 def test_prepare_only_never_trains(monkeypatch,tmp_path):
     out,events=setup(monkeypatch,tmp_path,prepare_only=True);runner.main()
     assert events==['prepare:eth','prepare:bristol'];assert (out/'dataset_budget.json').exists()
+
+def test_extended_results_are_separate_and_complete(monkeypatch,tmp_path):
+    out,events=setup(monkeypatch,tmp_path)
+    monkeypatch.setattr(sys,'argv',sys.argv+['--extended'])
+    old=runner.run_benchmark
+    def benchmark(cfg):
+        from uwb_tracking.paper_sensitivity import ABLATIONS,sensitivity_plan
+        assert cfg.paper_extensions
+        folder=Path(cfg.output_dir)/'figures';folder.mkdir(parents=True)
+        rows=[('ablation',v) for v in ABLATIONS]+[('sensitivity',f'{f}:{v}') for f,v,_,_ in sensitivity_plan(cfg.particle_filter)]
+        pd.DataFrame([dict(group=g,variant=v,case=1,seed=11,tracking_rmse_cm=1.,tracking_mae_cm=1.,tracking_p90_cm=1.,tof_mae_ns=1.,pf_ms_per_update=1.) for g,v in rows]).to_csv(folder/'paper_extensions_case1_seed11.csv',index=False)
+        return old(cfg)
+    monkeypatch.setattr(runner,'run_benchmark',benchmark);runner.main()
+    assert len(pd.read_csv(out/'paper_results_raw.csv'))==8
+    assert len(pd.read_csv(out/'paper_ablation_raw.csv'))==16
+    assert len(pd.read_csv(out/'paper_sensitivity_raw.csv'))==24
+
+def test_training_sweep_keeps_reference_and_separate_outputs(monkeypatch,tmp_path):
+    out,events=setup(monkeypatch,tmp_path)
+    monkeypatch.setattr(sys,'argv',sys.argv+['--training-sweep'])
+    old=runner.run_benchmark
+    def benchmark(cfg,**kwargs):
+        rows,summary=old(cfg);rows['tof_mae_ns']=1.;rows['training_seconds']=1.
+        return rows,summary
+    monkeypatch.setattr(runner,'run_benchmark',benchmark);runner.main()
+    assert len(pd.read_csv(out/'paper_results_raw.csv'))==8
+    results=pd.read_csv(out/'paper_training_sensitivity_raw.csv');assert len(results)==10
+    assert set(results.parameter)=={'reference','learning_rate','batch_size'}

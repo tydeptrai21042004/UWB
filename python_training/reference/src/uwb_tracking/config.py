@@ -56,6 +56,7 @@ class ExperimentConfig:
     c_m_per_ns: float = 0.299792458
     dt_s: float = 0.20
     device: str = "auto"
+    paper_extensions: bool = False
     correlated_false_peak_probability: float = 0.5
     model: ModelConfig = field(default_factory=ModelConfig)
     particle_filter: ParticleFilterConfig = field(default_factory=ParticleFilterConfig)

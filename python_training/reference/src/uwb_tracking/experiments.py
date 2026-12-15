@@ -19,6 +19,7 @@ from .simulation import corrupt_observations
 from .tracking import run_particle_filter, run_repository_particle_filter
 from .training import TrainedModel, predict_delays, train_models_for_case
 from .utils import ensure_dir, mean_std_ci, save_json
+from .paper_sensitivity import evaluate_extensions
 
 
 def measured_data(data):
@@ -168,6 +169,14 @@ def evaluate_scenario(
             {"method": "U-Fuse + equal PF", "adaptive": False, "pf_kind": "stabilized", **common},
             {"method": "U-FusePF proposed", "adaptive": True, "pf_kind": "stabilized", **common},
         ])
+
+    if cfg.paper_extensions and measured_data(data) and scenario == "los" and "proposed" in models:
+        extensions = evaluate_extensions(data=data, obs=obs, cfg=cfg, case=case_id, seed=seed,
+            cir=cir_delay_flat, var=var_delay_flat, local_cir=local_cir, local_var=local_var,
+            prior_cir=prior_cir, prior_var=prior_var, local_scale=local_scale_flat,
+            cir_scale=cir_scale_flat, var_scale=var_scale_flat, global_scale=models["proposed"].global_scale_ns)
+        ensure_dir(output_dir)
+        extensions.to_csv(output_dir / f"paper_extensions_case{case_id}_seed{seed}.csv", index=False)
 
     if measured_data(data):
         method_specs = [spec for spec in method_specs if spec["method"] in MAIN]
