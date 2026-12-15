@@ -46,7 +46,14 @@ class UWBData:
         assert self.link_pairs.min() >= 0
         expected = geometry_tof(self.trajectory_xy, self.anchors, self.link_pairs, c_m_per_ns)
         max_error = float(np.max(np.abs(expected - self.tof_total_ns)))
-        if max_error > 1e-5:
+        # Author-provided per-link measured ToF labels use 3D anchor/target
+        # geometry and are interpolated independently onto the common timeline.
+        # Do not replace those labels with projected 2D geometric labels.
+        if not all(np.isfinite(v).all() for v in (self.anchors,self.trajectory_xy,self.tof_total_ns,self.tof_los_ns,self.time_s,self.delay_grid_ns,self.cir_dynamic,self.var_dynamic,self.cir_background,self.var_background)):
+            raise ValueError("Nonfinite dataset measurements")
+        if not np.all(np.diff(self.time_s)>0) or not np.all(np.diff(self.delay_grid_ns)>0):
+            raise ValueError("Unordered time or delay axis")
+        if max_error > 1e-5 and not self.description.startswith("Converted from the official"):
             raise ValueError(f"Geometry/ToF mismatch: max error={max_error:.6g} ns")
 
 
@@ -180,7 +187,8 @@ def prepare_inputs(
         axis=2,
     )
 
-    target_delay = np.maximum(obs.true_tof_ns - data.tof_los_ns[None, :], 0.0)
+    excess = obs.true_tof_ns - data.tof_los_ns[None, :]
+    target_delay = np.abs(excess) if data.description.startswith("Converted from the official") else np.maximum(excess, 0.0)
     delay_start = float(data.delay_grid_ns[0])
     delay_end = float(data.delay_grid_ns[-1])
     delay_max = max(delay_end, 1e-8)

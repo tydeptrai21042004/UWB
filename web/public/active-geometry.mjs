@@ -1,11 +1,12 @@
 import {IDS,PAIRS,direction,baseline,pairDistances} from './motion-core.mjs';
 import {synchronize} from './device-mode.mjs';
-export async function activeDistances(boards,{req,wait,alive=()=>true,report=()=>{},tag=4,active2d=false,dwell=9000,sync=synchronize,clock=Date.now}={}){
+export async function activeDistances(boards,{req,wait,alive=()=>true,report=()=>{},tag=4,active2d=false,radioMode="active",dwell=9000,sync=synchronize,clock=Date.now}={}){
+ if(!["active","fixed"].includes(radioMode))throw Error("Invalid ranging profile");
  const ids=IDS.filter(i=>!active2d||i!==tag),bases={};let error;
- try {for(const t of ids){if(!alive())throw Error('Đã dừng');report(`Đo hình học Active: Node ${t} làm Tag`);boards=await sync(boards,'active',t,{req,wait,alive,report});const ip=boards.find(b=>b.h.id===t).ip,peers=IDS.filter(i=>i!==t),rows={},seen={},start=clock();let boot=null;
+ try {for(const t of ids){if(!alive())throw Error('Đã dừng');report(`Đo hình học Active: Node ${t} làm Tag`);boards=await sync(boards,radioMode,t,{req,wait,alive,report});const ip=boards.find(b=>b.h.id===t).ip,peers=IDS.filter(i=>i!==t),rows={},seen={},start=clock();let boot=null;
  while(alive()&&clock()-start<dwell){try{const d=await req(ip,'/ranges');if(d.mode!=='active'||d.tag_id!==t||!Number.isInteger(d.boot)||!Array.isArray(d.links))throw Error('Sai phản hồi Active');if(boot!==d.boot){boot=d.boot;for(const k of Object.keys(rows))delete rows[k];for(const k of Object.keys(seen))delete seen[k];}for(const r of d.links){const a=peers[r.anchor];if(!ids.includes(a)||!Number.isInteger(r.seq)||r.seq<1||seen[a]>=r.seq||!Number.isFinite(r.age_ms)||r.age_ms<0||r.age_ms>1500||clock()-r.age_ms<start)continue;seen[a]=r.seq;(rows[a]??=[]).push(r);}if(ids.filter(i=>i!==t).every(i=>(rows[i]?.length||0)>=10))break;}catch(e){error=e;}await wait(200);}
  for(const a of ids.filter(i=>i!==t)){const b=baseline(rows[a]||[]);if(b)bases[direction(t,a)]=b;}}
- } finally {if(alive())boards=await sync(boards,'active',tag,{req,wait,alive,report});}
+ } finally {if(alive())boards=await sync(boards,radioMode,tag,{req,wait,alive,report});}
  if(!alive())throw Error('Đã dừng');const ds=pairDistances(bases);if(!ds.some(Boolean))report(error?.message||'Chưa có khoảng cách Active');return {boards,bases,ds};
 }
 // Fit four coplanar nodes from all six distances. Reject large residuals rather than project an arbitrary 3D arrangement.

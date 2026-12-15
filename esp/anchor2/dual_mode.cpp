@@ -1,12 +1,24 @@
 #include "dual_mode.h"
-bool activeBoot=false;
+bool activeBoot=true;
+bool fixedBoot=true;
 bool sensingBoot=false;
 bool lightBoot=false;
 uint8_t selectedTag=4;
 static bool pending=false; static uint32_t restartAt=0;
 static bool knownNode(uint8_t n){return n==0||n==1||n==2||n==4;}
 int anchorSlot(uint8_t node){int slot=0;for(uint8_t n=0;n<=4;n++){if(!knownNode(n)||n==selectedTag)continue;if(n==node)return slot;slot++;}return -1;}
-bool readActiveMode(){Preferences n;if(n.begin("uwb-mode",true)){uint8_t cfg=n.getUChar("config",255);if(cfg==255){activeBoot=n.getBool("active",false);selectedTag=4;}else{lightBoot=(cfg&32)!=0;sensingBoot=!lightBoot&&(cfg&16)!=0;activeBoot=!lightBoot&&(sensingBoot||(cfg&8)!=0);selectedTag=cfg&7;if(!knownNode(selectedTag)){activeBoot=false;sensingBoot=false;lightBoot=false;selectedTag=4;}}n.end();}return activeBoot;}
+// A new firmware installation starts in Mode 5. Use a new configuration key
+// so the previous passive/active boot preference does not override this default.
+bool readActiveMode(){
+ Preferences n; uint8_t cfg=64|4;
+ if(n.begin("uwb-mode",true)){cfg=n.getUChar("config5",64|4);n.end();}
+ selectedTag=cfg&7;
+ if(!knownNode(selectedTag)){cfg=64|4;selectedTag=4;}
+ fixedBoot=(cfg&64)!=0;lightBoot=!fixedBoot&&(cfg&32)!=0;
+ sensingBoot=!fixedBoot&&!lightBoot&&(cfg&16)!=0;
+ activeBoot=fixedBoot||(!lightBoot&&(sensingBoot||(cfg&8)!=0));
+ return activeBoot;
+}
 bool serviceModeRestart(){if(!pending)return false;if((int32_t)(millis()-restartAt)>=0)ESP.restart();delay(1);return true;}
 void registerModeEndpoint(WebServer& s,const char* mode,uint8_t node){
  s.on("/mode",HTTP_ANY,[&s,mode,node](){
@@ -17,10 +29,10 @@ void registerModeEndpoint(WebServer& s,const char* mode,uint8_t node){
  if(s.method()==HTTP_GET){s.send(200,"application/json",String("{\"mode\":\"")+mode+"\",\"id\":"+node+",\"tag_id\":"+selectedTag+"}");return;}
  if(s.method()!=HTTP_POST||s.header("X-UWB-Request")!="1"){s.send(403);return;}
  if(pending){s.send(409);return;}
- String target=s.arg("target"), tag=s.arg("tag");if((target!="active"&&target!="passive"&&target!="sensing"&&target!="light")||(tag!="0"&&tag!="1"&&tag!="2"&&tag!="4")){s.send(400);return;}
+ String target=s.arg("target"), tag=s.arg("tag");if((target!="active"&&target!="passive"&&target!="sensing"&&target!="light"&&target!="fixed")||(tag!="0"&&tag!="1"&&tag!="2"&&tag!="4")){s.send(400);return;}
  uint8_t nextTag=tag.toInt();
  if(target==mode&&nextTag==selectedTag){s.send(200,"application/json","{\"ok\":true,\"reboot\":false}");return;}
- Preferences n;if(!n.begin("uwb-mode",false)){s.send(500);return;}size_t written=n.putUChar("config",(target=="light"?32:target=="sensing"?16:target=="active"?8:0)|nextTag);n.end();if(written!=1){s.send(500);return;}
+ Preferences n;if(!n.begin("uwb-mode",false)){s.send(500);return;}size_t written=n.putUChar("config5",(target=="fixed"?64:target=="light"?32:target=="sensing"?16:target=="active"?8:0)|nextTag);n.end();if(written!=1){s.send(500);return;}
  s.send(200,"application/json","{\"ok\":true,\"reboot\":true}");pending=true;restartAt=millis()+500;
  });
 }

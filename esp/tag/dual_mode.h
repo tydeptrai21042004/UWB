@@ -3,6 +3,7 @@
 #include "Preferences.h"
 #include "WebServer.h"
 extern bool activeBoot;
+extern bool fixedBoot;
 extern bool sensingBoot;
 extern bool lightBoot;
 extern uint8_t selectedTag;

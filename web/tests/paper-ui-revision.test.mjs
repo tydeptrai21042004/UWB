@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
+const read=f=>readFileSync(new URL('../public/'+f,import.meta.url),'utf8');
+test('all five tracking pages use shared session UI and real calibration hooks',()=>{for(const p of ['active','index','light','motion','fixed-motion'])assert.match(read(p+'.html'),/session-ui\.js/);for(const p of ['active','app','motion','fixed-motion'])assert.match(read(p+'.js'),/uwbSession\?\.update/);assert.match(read('session-ui.js'),/state\.deadline-Date\.now\(\)/);assert.match(read('session-ui.js'),/entries\.length>500/);});

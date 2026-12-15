@@ -30,6 +30,7 @@
     'radio-next':s=>s.startsWith('Chưa đủ link thật')?'Chưa đủ tín hiệu. Kiểm tra vị trí và kết nối các thiết bị.':s.startsWith('Chờ phép đo mới')?'Đang chờ tín hiệu mới. Di chuyển chậm để phù hợp tốc độ đo.':s,
     'progress':s=>s.replace('links calibrated','đường truyền đã hiệu chuẩn'),
     'noise-status':s=>s.startsWith('Giữ Tag đứng yên')||s.startsWith('Chờ đủ 3 Anchor')?s.split(' · mẫu:')[0]:/^Đo nhiễu \d\/3 Anchor đạt/.test(s)?s.split(' · ')[0]+' — '+(s.startsWith('Đo nhiễu 3/3')?'Hoàn tất':'Một số đường truyền chưa ổn định.') : s,
+    'fixed-status':s=>s.includes('30 giây')||s.includes('Giữ môi trường')?'Đang hiệu chuẩn':s.startsWith('Node ')||s.startsWith('Đo hình học')?'Đang chuẩn bị thiết bị':s.startsWith('Đang thử lại')?'Đang khôi phục kết nối':s.startsWith('Hiệu chuẩn xong')?'Sẵn sàng theo dõi':s,
     'motion-status':s=>s.startsWith('Đo hình học ')?'Đang tự đo hình học thiết bị…':s.startsWith('Hiệu chuẩn Power phòng trống')?'Đang hiệu chuẩn nền. Giữ phòng trống và các thiết bị cố định.':s.startsWith('Node ')&&s.includes(': switching ')?'Đang chuyển chế độ thiết bị…':s,
     'motion-state':s=>s.replace(/\blink\b/g,'đường truyền').replace('Chỉ báo đường truyền, không định vị','Chỉ hiển thị biến đổi tín hiệu, chưa đủ dữ liệu định vị'),
     'connection':s=>s==='Use a recent Chrome browser and grant local-network access when requested.'?'Sử dụng Chrome và cho phép truy cập mạng nội bộ nếu được yêu cầu.':s,
@@ -52,7 +53,7 @@
     render();$('ui-mode-toggle')?.addEventListener('click',()=>setMode(dev()?'normal':'developer'));document.querySelectorAll('[data-enable-dev]').forEach(b=>b.addEventListener('click',()=>setMode('developer')));
     if(path==='/modes.html'){document.addEventListener('click',saveSetup);mirror('status',s=>/^Node 0:.*\nNode 1:.*\nNode 2:.*\nNode 4:/.test(s)?'Đã xác minh cả bốn thiết bị. Có thể mở màn hình theo dõi.':s.startsWith('Node ')&&s.includes(': switching ')?'Đang chuyển chế độ thiết bị…':s==='Checking all four boards…'?'Đang kiểm tra bốn thiết bị…':s);}
     if(path==='/geometry.html')mirror('status',s=>s.startsWith('Đo hình học ')?'Đang tự đo hình học thiết bị…':s.startsWith('Node ')&&s.includes(': switching ')?'Đang chuyển chế độ thiết bị…':s);
-    if(path==='/'||path==='/active.html'||path==='/motion.html'||path==='/light.html')for(const [id,fn] of Object.entries(compact))mirror(id,fn);
+    if(path==='/'||path==='/active.html'||path==='/motion.html'||path==='/light.html'||path==='/fixed-motion.html')for(const [id,fn] of Object.entries(compact))mirror(id,fn);
     normalDefaults();
   });
 })();

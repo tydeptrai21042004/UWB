@@ -32,6 +32,7 @@ function radioSnapshot(){
     recent:r.hits.filter(t=>now-t<=LINK_FRESH_MS).length,lastAt:r.lastAt,error:r.error,paused:Boolean(cal&&bg[k])}));
 }
 function finishCalibration(reason){
+  globalThis.uwbSession?.update(Object.keys(bg).length>=3&&!/aborted|restarted|interrupted|changed|No genuine/i.test(reason)?(Object.keys(bg).length===6?"ready":"partial"):"error",null,reason);
   cal=null;calPausedAt=0;calRadioPausedAt=0;calUntil=0;calNotice=reason;clearLive();
   if(!config?.scheduler&&referenceMode==='empty'&&Object.keys(bg).length===6){try{localStorage.setItem(key(),JSON.stringify(bg));}catch{}}
 }
@@ -159,6 +160,7 @@ function render(s) {
   const seen=(s.radio||[]).filter(r=>r.successes>0).length;
   if(config?.scheduler){put('acquisition-mode',config.direct?'Thu CIR trực tiếp · '+config.directReason+(config.pacer?' · '+config.pacer.name+' · nghỉ '+config.pacer.lastRest+' ms':''):'Quét tự động Node 0');put('node-radio-summary',(config.radioHealth||[]).map(x=>`Node ${x.id}: TX done ${x.tx_done}, TX timeout ${x.tx_timeout}, RX frames ${x.rx_frames}, CIR failures ${x.cir_fail}`).join('\n')+'\n'+Object.entries(config.batchErrors||{}).map(([id,e])=>`Node ${id}: ${e}`).join('\n'));put('directed-summary',(config.direct?(config.plan?Array.from({length:6},(_,k)=>{const p=config.plan.find(p=>p.k===k);return [p.tx,p.rx];}):directed.slice(0,6)):directed).map(([tx,rx],i)=>{const r=directedStats[i];return `${tx} → ${rx}: ${r.successes}/${r.attempts} · ${r.at&&Date.now()-r.at<=3000?'fresh':'waiting/stale'}`;}).join('\n'));}
   put('radio-summary',`Có CIR gần đây: ${available}/6 · Ổn định (3 mẫu/45 giây): ${validated}/6 · Đã từng nhận: ${seen}/6. Hiệu chuẩn cần 3 link có CIR gần đây; CNN/phương sai cần 8 mẫu mới/link, residual cần 1 CIR mới + nền.`);
+  if(cal)globalThis.uwbSession?.update(calPausedAt||calRadioPausedAt?'paused':Date.now()-calStartedAt<STATIONARY_MS?'countdown':'collecting',calStartedAt+STATIONARY_MS);
   put('cal-notice',calPausedAt&&cal?'Tạm dừng hiệu chuẩn: đang khôi phục kết nối.':calRadioPausedAt&&cal?'Tạm dừng bộ đếm: đang tìm lại CIR thật.':cal?`Giữ môi trường đứng yên: tối thiểu ${Math.max(0,Math.ceil((calStartedAt+STATIONARY_MS-Date.now())/1000))} s còn lại; hạn thu ${Math.max(0,Math.ceil((calUntil-Date.now())/1000))} s. Failed attempts do not erase accepted samples.`:calNotice||'');
   const counts=linkIds.map((id,i)=>bg[i]?CAL_SAMPLES:Math.min(CAL_SAMPLES,s.calibration_progress?.[id]||0));
   const complete=counts.filter(v=>v===CAL_SAMPLES).length,total=counts.reduce((a,b)=>a+b,0),pct=Math.round(total/(pairs.length*CAL_SAMPLES)*100);
@@ -424,6 +426,7 @@ $('connect').addEventListener('submit',async e=>{
   }catch(e){if(generation!==epoch)return;connecting=false;controls();render({...base(),status:'error',runtime_error:e.message});put('connection',e.message);}
 });
 $('disconnect').addEventListener('click',()=>{
+  globalThis.uwbSession?.update('idle');
   ++epoch;++modelRequest;connecting=false;localCapture=null;capturePending={};if(config){const old=config;old.controller.abort();void fetch(old.ips[0]+'/scan?run=0',{method:'POST',headers:{'X-UWB-Request':'1'},signal:AbortSignal.timeout(1200)}).catch(()=>{});}config=null;bg={};cal=null;calPausedAt=0;calRadioPausedAt=0;calUntil=0;calNotice='';referenceMode='none';resetRadio();pf=null;rings=pairs.map(()=>[]);markGap();controls();render({...base(),status:'idle'});put('connection','Disconnected. Live acquisition stopped. Reconnect to start a new session.');
 });
 function startCalibration(mode,automatic=false){

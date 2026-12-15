@@ -10,7 +10,8 @@ import numpy as np
 import pandas as pd
 
 from .config import ExperimentConfig
-from .classical_eth import evaluate_classical, NAME as CLASSICAL_NAME
+from .paper_baselines import MAIN, REGISTRY, CIREM, evaluate_cirem
+from .classical_eth import evaluate_classical, evaluate_residual_peak, NAME as CLASSICAL_NAME
 from .data import UWBData, get_case_split, load_uwb_mat, prepare_inputs
 from .metrics import tof_metrics, tracking_metrics, uncertainty_metrics
 from .plotting import plot_cdf, plot_summary, plot_trajectory
@@ -18,6 +19,22 @@ from .simulation import corrupt_observations
 from .tracking import run_particle_filter, run_repository_particle_filter
 from .training import TrainedModel, predict_delays, train_models_for_case
 from .utils import ensure_dir, mean_std_ci, save_json
+
+
+def measured_data(data):
+    return data.description.startswith(('ETH Zurich measured','Converted from the official','Bristol measured'))
+
+
+def measured_case_split(data,case_id):
+    if not data.description.startswith('Converted from the official'):
+        return get_case_split(data.num_time,case_id)
+    t=np.asarray(data.time_s)
+    if case_id==1: train=t<73.8;test=t>=73.8
+    elif case_id==2: train=(t<47.6)|(t>73.8);test=(t>47.6)&(t<73.8)
+    elif case_id==3: train=t>47.6;test=t<47.6
+    else: raise ValueError('Invalid case')
+    if not train.any() or not test.any():raise ValueError('Author timestamps do not cover the published partition')
+    return np.flatnonzero(train),np.flatnonzero(test)
 
 
 def _reshape_samples(values: np.ndarray, n_time: int, n_links: int) -> np.ndarray:
@@ -152,6 +169,9 @@ def evaluate_scenario(
             {"method": "U-FusePF proposed", "adaptive": True, "pf_kind": "stabilized", **common},
         ])
 
+    if measured_data(data):
+        method_specs = [spec for spec in method_specs if spec["method"] in MAIN]
+
     for spec in method_specs:
         method = str(spec["method"])
         trained = spec["trained"]
@@ -245,14 +265,19 @@ def evaluate_scenario(
         ensure_dir(output_dir)
         pd.DataFrame(extra).to_csv(output_dir/f"link_ablation_case{case_id}_{scenario}_seed{seed}.csv",index=False)
 
-    if data.description.startswith("ETH Zurich measured") and scenario == "los":
+    if measured_data(data) and scenario == "los":
         row, trajectory = evaluate_classical(data, obs, case_id, seed, scenario, cfg)
         rows.append(row)
         trajectories[CLASSICAL_NAME] = trajectory
         tracking_errors[CLASSICAL_NAME] = 100.0 * np.linalg.norm(trajectory - obs.true_xy, axis=1)
+        row, trajectory = evaluate_cirem(data,obs,case_id,seed,scenario,cfg)
+        rows.append(row);trajectories[CIREM]=trajectory
+        tracking_errors[CIREM]=100.0*np.linalg.norm(trajectory-obs.true_xy,axis=1)
         for row in rows:
             row.setdefault("tof_detection_coverage", 1.0)
             row["scenario"] = "measured"
+            row["source_doi"] = REGISTRY.get(row["method"], {}).get("doi", "")
+            row["fidelity"] = REGISTRY.get(row["method"], {}).get("fidelity", "proposed")
     if make_plots:
         ensure_dir(output_dir)
         plot_trajectory(obs.true_xy, trajectories, output_dir / f"trajectory_case{case_id}_{scenario}_seed{seed}.png")
@@ -267,6 +292,7 @@ def aggregate_results(results: pd.DataFrame) -> pd.DataFrame:
         "tracking_rmse_cm",
         "tracking_mae_cm",
         "tracking_p90_cm",
+        "tracking_median_cm",
         "total_ms_per_update",
         "confidence_ece",
         "corruption_auroc",
@@ -305,7 +331,7 @@ def paired_statistical_tests(results: pd.DataFrame) -> pd.DataFrame:
             "Official Variance-CNN + repository PF",
             "Official CIR-CNN + stabilized equal PF",
             "Official Variance-CNN + stabilized equal PF",
-            CLASSICAL_NAME,
+            CLASSICAL_NAME, CIREM,
         ):
             if baseline not in pivot or proposed_name not in pivot:
                 continue
@@ -337,17 +363,19 @@ def run_benchmark(
     include_proposed: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     data = load_uwb_mat(cfg.data_path)
-    if data.description.startswith("ETH Zurich measured"):
+    if measured_data(data):
         if cfg.scenarios != ["los"] or cfg.model.augmentation_probability != 0:
             raise ValueError("ETH benchmark requires unmodified measured observations and no synthetic augmentation")
         # All bounds derived from fixed anchor locations, never held-out labels.
         cfg.particle_filter.bounds_xy = np.column_stack([data.anchors.min(0)-1.,data.anchors.max(0)+1.]).tolist()
     output = ensure_dir(cfg.output_dir)
     save_json(output / "resolved_config.json", cfg.to_dict())
+    if measured_data(data):
+        save_json(output / "baseline_registry.json", REGISTRY)
     all_rows: list[dict[str, float | int | str]] = []
 
     for case_id in cfg.cases:
-        train_idx, test_idx = get_case_split(data.num_time, case_id)
+        train_idx, test_idx = measured_case_split(data, case_id)
         for seed in cfg.seeds:
             print(f"[train] case={case_id} seed={seed} ablation={proposed_ablation}", flush=True)
             checkpoint_dir = output / "checkpoints" / f"case{case_id}_seed{seed}"
@@ -410,7 +438,7 @@ def run_robustness_sweep(
     output = ensure_dir(cfg.output_dir)
     rows: list[dict[str, float | int | str]] = []
     for case_id in cfg.cases:
-        train_idx, test_idx = get_case_split(data.num_time, case_id)
+        train_idx, test_idx = measured_case_split(data, case_id)
         for seed in cfg.seeds:
             models = train_models_for_case(
                 data, train_idx, cfg, seed, output / "checkpoints" / f"case{case_id}_seed{seed}"

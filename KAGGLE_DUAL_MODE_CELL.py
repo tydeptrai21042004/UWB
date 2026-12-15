@@ -30,6 +30,8 @@ GITHUB = "https://github.com/tydeptrai21042004/UWB.git"
 
 TRAIN_ACTIVE = True
 TRAIN_PASSIVE = True
+TRAIN_LI2022 = False  # author-processed ETH dataset; independent stage, no pretrained weights
+LI2022_REPOSITORY_PROTOCOL = False  # True: paper-style sample validation and indexing
 
 # Set True for private repository.
 # In Kaggle: Add-ons -> Secrets -> GITHUB_TOKEN -> enable notebook access.
@@ -55,7 +57,7 @@ SEEDS = [11, 22, 33]
 WORK = Path("/kaggle/working")
 
 assert WORK.is_dir(), "Run on Kaggle"
-assert TRAIN_ACTIVE or TRAIN_PASSIVE
+assert TRAIN_ACTIVE or TRAIN_PASSIVE or TRAIN_LI2022
 
 os.chdir(WORK)
 
@@ -93,12 +95,13 @@ status = {
     "status": "running",
     "active": "pending" if TRAIN_ACTIVE else "skipped",
     "passive": "pending" if TRAIN_PASSIVE else "skipped",
+    "li2022": "pending" if TRAIN_LI2022 else "skipped",
     "epochs": EPOCHS,
     "active_seeds": ACTIVE_SEEDS,
     "active_max_windows": ACTIVE_MAX_WINDOWS,
     "active_dataset": "Valencia DW1000 (10.5281/zenodo.22690295)",
-    "passive_dataset": "ETH Zurich original CIR and Vicon",
-    "raw_payload_cap_bytes": 150_000_000,
+    "passive_dataset": "ETH Zurich + Bristol bounded chronological subset",
+    "raw_payload_cap_bytes": 1_000_000_000,
     "cases": CASES,
     "seeds": SEEDS,
     "live_esp_compatibility_verified": False,
@@ -355,67 +358,33 @@ def active():
 # 5. PASSIVE UWB TRAINING AND BENCHMARK
 # ============================================================
 
-def passive():
-
+def li2022():
+    # The author-processed download is tracked separately from the raw ETH/Valencia cap.
+    run("li2022_dependency", PY, "-m", "pip", "install", "-q", "gdown>=5.2")
+    dest=OUT / "li2022_results"
+    run("li2022_benchmark", PY, "-u", REF / "scripts/run_li2022_measured.py",
+        "--cache", WORK / "UWB_LI2022_DATA", "--output", dest,
+        "--epochs", EPOCHS, "--batch-size", BATCH_SIZE, "--cases", *CASES, "--seeds", *SEEDS,
+        *(["--repository-protocol"] if LI2022_REPOSITORY_PROTOCOL else []), cwd=REF)
     import pandas as pd
+    raw=pd.read_csv(dest / "results_raw.csv")
+    assert len(raw)==4*len(CASES)*len(SEEDS) and raw.method.nunique()==4
+    status["li2022_actual_rows"]=len(raw)
 
-    print("\nPASSIVE UWB — 4 FIXED NODES")
-    print("Real ETH Zurich CIR + Vicon dataset")
-    print("https://doi.org/10.3929/ethz-b-000397625")
 
-    dest = OUT / "passive_results"
-
-    # Automatic dataset download, preparation and benchmark.
-
-    run(
-        "passive_benchmark",
-        PY, "-u",
-        REF / "scripts/run_eth_measured.py",
-        "--cache", PASSIVE_CACHE,
-        "--output", dest,
-        "--epochs", EPOCHS,
-        "--batch-size", BATCH_SIZE,
-        "--window", 0.1,
-        "--min-packets", 5,
-        "--cases", *CASES,
-        "--seeds", *SEEDS,
-        "--export-replay",
-        cwd=REF,
-    )
-
-    for name in (
-        "eth_measured.json",
-        "raw_manifest.json",
-    ):
-        shutil.copy2(
-            PASSIVE_CACHE / name,
-            dest / name,
-        )
-
-    # Verify all 63 comparison results.
-
-    raw = pd.read_csv(dest / "results_raw.csv")
-
-    expected = 7 * len(CASES) * len(SEEDS)
-
-    assert set(raw.scenario) == {"measured"}
-    assert raw.method.nunique() == 7
-    assert len(raw) == expected
-    assert set(raw.case) == set(CASES)
-    assert set(raw.seed) == set(SEEDS)
-
-    assert not raw.duplicated(
-        ["case", "seed", "method"]
-    ).any()
-
-    assert raw.groupby(
-        ["case", "seed"]
-    ).method.nunique().eq(7).all()
-
+def passive():
+    import pandas as pd
+    paper_out = OUT / "passive_paper_results"
+    run("passive_two_dataset_paper", PY, "-u", REF / "scripts/run_paper_passive.py",
+        "--cache", PASSIVE_CACHE / "paper_v1", "--output", paper_out,
+        "--epochs", EPOCHS, "--batch-size", BATCH_SIZE, "--cases", *CASES,
+        "--seeds", *SEEDS, cwd=REF)
+    raw = pd.read_csv(paper_out / "paper_results_raw.csv")
+    assert len(raw)==8*len(CASES)*len(SEEDS) and set(raw.dataset)=={"eth","bristol"}
+    assert raw.groupby(["dataset","case","seed"]).method.nunique().eq(4).all()
     status["passive_actual_rows"] = len(raw)
-
-    print("Completed passive results:", len(raw))
-    print("Expected passive results:", expected)
+    # Only ETH weights are selected for existing four-node deployment.
+    dest = paper_out / "eth"
 
     # Export selected Passive CNN weights.
 
@@ -584,6 +553,7 @@ for i in range(torch.cuda.device_count()):
     for name, enabled, task in [
         ("active", TRAIN_ACTIVE, active),
         ("passive", TRAIN_PASSIVE, passive),
+        ("li2022", TRAIN_LI2022, li2022),
     ]:
 
         if not enabled:
@@ -622,7 +592,7 @@ for i in range(torch.cuda.device_count()):
         "complete"
         if all(
             status[k] in ("complete", "skipped")
-            for k in ("active", "passive")
+            for k in ("active", "passive", "li2022")
         )
         else "failed_or_partial"
     )
@@ -657,12 +627,12 @@ finally:
     # 8. EXPORT ALL EXPERIMENTAL RESULTS
     # ========================================================
 
-    raw_files = [ACTIVE_CACHE / "valencia_data.zip", PASSIVE_CACHE / "UWBDefaultCH4.pkl", PASSIVE_CACHE / "ViconDefaultCH4.pkl"]
+    raw_files = [ACTIVE_CACHE / "valencia_data.zip", PASSIVE_CACHE / "paper_v1/eth/UWBDefaultCH4.pkl", PASSIVE_CACHE / "paper_v1/eth/ViconDefaultCH4.pkl", PASSIVE_CACHE / "paper_v1/bristol/background.csv", PASSIVE_CACHE / "paper_v1/bristol/target.csv"]
     status["raw_dataset_bytes_present"] = {p.name: p.stat().st_size for p in raw_files if p.is_file()}
     status["raw_dataset_total_bytes_present"] = sum(status["raw_dataset_bytes_present"].values())
     if status["raw_dataset_total_bytes_present"] > status["raw_payload_cap_bytes"]:
         status["status"] = "failed_or_partial"
-        status["payload_error"] = "Combined raw data exceeds 150 MB cap"
+        status["payload_error"] = "Combined raw data exceeds 1 GB cap"
     status["total_elapsed_seconds"] = round(time.monotonic() - TOTAL_STARTED, 2)
     save()
 
