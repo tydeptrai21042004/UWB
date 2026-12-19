@@ -119,6 +119,9 @@ void DW1000RangingClass::configureNetwork(uint16_t deviceAddress, uint16_t netwo
 	DW1000.setDeviceAddress(deviceAddress);
 	DW1000.setNetworkId(networkId);
 	DW1000.enableMode(mode);
+	// Mode 6 only: ensure channel/preamble code follows the selected PRF.
+	extern bool hybridBoot;
+	if(hybridBoot) DW1000.setChannel(DW1000.CHANNEL_5);
 	DW1000.commitConfiguration();
 	
 }

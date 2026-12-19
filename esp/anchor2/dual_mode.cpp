@@ -3,6 +3,7 @@ bool activeBoot=true;
 bool fixedBoot=true;
 bool sensingBoot=false;
 bool lightBoot=false;
+bool hybridBoot=false;
 uint8_t selectedTag=4;
 static bool pending=false; static uint32_t restartAt=0;
 static bool knownNode(uint8_t n){return n==0||n==1||n==2||n==4;}
@@ -13,9 +14,10 @@ bool readActiveMode(){
  Preferences n; uint8_t cfg=64|4;
  if(n.begin("uwb-mode",true)){cfg=n.getUChar("config6",64|4);n.end();}
  selectedTag=cfg&7;
- if(!knownNode(selectedTag)||(cfg&0x80)||((cfg&0x78)!=0&&(cfg&0x78)!=8&&(cfg&0x78)!=16&&(cfg&0x78)!=32&&(cfg&0x78)!=64)){cfg=64|4;selectedTag=4;}
+ if(!knownNode(selectedTag)||((cfg&0xF8)!=0&&(cfg&0xF8)!=8&&(cfg&0xF8)!=16&&(cfg&0xF8)!=32&&(cfg&0xF8)!=64&&(cfg&0xF8)!=128)){cfg=64|4;selectedTag=4;}
+ hybridBoot=(cfg&128)!=0;
  fixedBoot=(cfg&64)!=0;lightBoot=!fixedBoot&&(cfg&32)!=0;
- sensingBoot=!fixedBoot&&!lightBoot&&(cfg&16)!=0;
+ sensingBoot=hybridBoot||(!fixedBoot&&!lightBoot&&(cfg&16)!=0);
  activeBoot=fixedBoot||(!lightBoot&&(sensingBoot||(cfg&8)!=0));
  return activeBoot;
 }
@@ -29,10 +31,10 @@ void registerModeEndpoint(WebServer& s,const char* mode,uint8_t node){
  if(s.method()==HTTP_GET){s.send(200,"application/json",String("{\"mode\":\"")+mode+"\",\"id\":"+node+",\"tag_id\":"+selectedTag+"}");return;}
  if(s.method()!=HTTP_POST||s.header("X-UWB-Request")!="1"){s.send(403);return;}
  if(pending){s.send(409);return;}
- String target=s.arg("target"), tag=s.arg("tag");if((target!="active"&&target!="passive"&&target!="sensing"&&target!="light"&&target!="fixed")||(tag!="0"&&tag!="1"&&tag!="2"&&tag!="4")){s.send(400);return;}
+ String target=s.arg("target"), tag=s.arg("tag");if((target!="active"&&target!="passive"&&target!="sensing"&&target!="light"&&target!="fixed"&&target!="hybrid")||(tag!="0"&&tag!="1"&&tag!="2"&&tag!="4")){s.send(400);return;}
  uint8_t nextTag=tag.toInt();
  if(target==mode&&nextTag==selectedTag){s.send(200,"application/json","{\"ok\":true,\"reboot\":false}");return;}
- Preferences n;if(!n.begin("uwb-mode",false)){s.send(500);return;}size_t written=n.putUChar("config6",(target=="fixed"?64:target=="light"?32:target=="sensing"?16:target=="active"?8:0)|nextTag);n.end();if(written!=1){s.send(500);return;}
+ Preferences n;if(!n.begin("uwb-mode",false)){s.send(500);return;}size_t written=n.putUChar("config6",(target=="hybrid"?128:target=="fixed"?64:target=="light"?32:target=="sensing"?16:target=="active"?8:0)|nextTag);n.end();if(written!=1){s.send(500);return;}
  s.send(200,"application/json","{\"ok\":true,\"reboot\":true}");pending=true;restartAt=millis()+500;
  });
 }

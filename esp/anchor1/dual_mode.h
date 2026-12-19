@@ -6,6 +6,7 @@ extern bool activeBoot;
 extern bool fixedBoot;
 extern bool sensingBoot;
 extern bool lightBoot;
+extern bool hybridBoot;
 extern uint8_t selectedTag;
 int anchorSlot(uint8_t node);
 void activeSetup(); void activeLoop();

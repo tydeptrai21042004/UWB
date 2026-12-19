@@ -2,7 +2,7 @@ export const IDS=[0,1,2,4];
 export const DEFAULT_IPS=['192.168.1.45','192.168.1.46','192.168.1.44','192.168.1.43'];
 export const rangingMode=m=>m==='active'||m==='fixed';
 export const matches=(h,id,mode,tag)=>h?.id===id&&h.mode===mode&&h.tag_id===tag&&h.role===(!rangingMode(mode)?'fixed':id===tag?'tag':'anchor');
-export const validHealth=h=>IDS.includes(h?.id)&&IDS.includes(h.tag_id)&&['active','passive','sensing','light','fixed'].includes(h.mode)&&h.role===(!rangingMode(h.mode)?'fixed':h.id===h.tag_id?'tag':'anchor');
+export const validHealth=h=>IDS.includes(h?.id)&&IDS.includes(h.tag_id)&&['active','passive','sensing','light','fixed','hybrid'].includes(h.mode)&&h.role===(!rangingMode(h.mode)?'fixed':h.id===h.tag_id?'tag':'anchor');
 export async function request(ip,path,options={}){const r=await fetch('http://'+ip.replace(/^http:\/\//,'')+path,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(5000),...options});if(!r.ok)throw Error('HTTP '+r.status);return r.json();}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export async function identify(ips,{req=request,alive=()=>true,wait=sleep}={}){
@@ -12,7 +12,7 @@ export async function identify(ips,{req=request,alive=()=>true,wait=sleep}={}){
  return IDS.map(id=>results.find(b=>b.h.id===id));
 }
 export async function synchronize(boards,mode,tag,{req=request,alive=()=>true,wait=sleep,report=()=>{},rounds=5,polls=8}={}){
- if(!['active','passive','sensing','light','fixed'].includes(mode)||!IDS.includes(tag)||boards.length!==4||!boards.every(b=>validHealth(b.h))||new Set(boards.map(b=>b.h.id)).size!==4)throw Error('Invalid board configuration');
+ if(!['active','passive','sensing','light','fixed','hybrid'].includes(mode)||!IDS.includes(tag)||boards.length!==4||!boards.every(b=>validHealth(b.h))||new Set(boards.map(b=>b.h.id)).size!==4)throw Error('Invalid board configuration');
  const check=()=>{if(!alive())throw Error('Đã dừng');};
  const post=(b,path)=>req(b.ip,path,{method:'POST',headers:{'X-UWB-Request':'1'}});
  const ensure=async b=>{for(let attempt=0;attempt<rounds;attempt++){
@@ -26,7 +26,7 @@ export async function synchronize(boards,mode,tag,{req=request,alive=()=>true,wa
  // Stop the passive coordinator before mode writes. Even if the response is lost,
  // allow its existing five-second lease to expire before switching radio roles.
  const coordinator=boards.find(b=>b.h.id===0);if(['passive','light'].includes(coordinator.h.mode)){try{await post(coordinator,'/scan?run=0');}catch{}await wait(5500);check();}
- if(boards.some(b=>b.h.mode==='sensing')){await Promise.all(boards.filter(b=>b.h.mode==='sensing').map(async b=>{try{await post(b,'/sense-role?role=stop');}catch{}}));await wait(2400);check();}
+ if(boards.some(b=>['sensing','hybrid'].includes(b.h.mode))){await Promise.all(boards.filter(b=>['sensing','hybrid'].includes(b.h.mode)).map(async b=>{if(b.h.mode==='hybrid'){try{await post(b,'/hybrid-stop');}catch{}}try{await post(b,'/sense-role?role=stop');}catch{}}));await wait(2400);check();}
  const oldTags=boards.filter(b=>rangingMode(b.h.mode)&&b.h.role==='tag'&&(!rangingMode(mode)||b.h.id!==tag));
  for(const b of oldTags)await ensure(b);
  const rest=boards.filter(b=>!oldTags.includes(b)&&(!rangingMode(mode)||b.h.id!==tag));await Promise.all(rest.map(ensure));check();
